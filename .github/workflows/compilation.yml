@@ -1,0 +1,75 @@
+name: Compilation
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-gnu
+      - run: cargo test --locked
+      - run: cargo build --release --locked --target x86_64-pc-windows-gnu
+      - run: |
+          mkdir paquet
+          cp target/x86_64-pc-windows-gnu/release/kwiknote.exe LICENSE paquet/
+          cp README.md paquet/LISEZMOI.md
+      - uses: actions/upload-artifact@v4
+        id: paquet
+        with:
+          name: kwiknote-windows
+          path: paquet/
+      # Inactif tant que SignPath n'a pas accepté le projet et que ces variables n'existent pas.
+      # La demande doit être approuvée à la main sur SignPath dans l'heure.
+      - name: Signature
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.paquet.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: paquet-signe
+      - name: Paquet signé
+        if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: kwiknote-windows
+          path: paquet-signe/
+          overwrite: true
+
+  publication:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kwiknote-windows
+          path: paquet
+      - run: cd paquet && zip -9 ../kwiknote-windows.zip *
+      # La version existe déjà quand elle a été créée depuis le site de GitHub.
+      - run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null || gh release create "$GITHUB_REF_NAME" --notes ""
+          gh release edit "$GITHUB_REF_NAME" --title "KwikNote ${GITHUB_REF_NAME#v}" --notes "$NOTES"
+          gh release upload "$GITHUB_REF_NAME" kwiknote-windows.zip --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: |
+            Télécharger `kwiknote-windows.zip`, l'extraire, puis lancer `kwiknote.exe`.
+
+            [Code signing policy](https://github.com/${{ github.repository }}/blob/main/CODE_SIGNING_POLICY.md) · [Confidentialité](https://github.com/${{ github.repository }}/blob/main/PRIVACY.md)

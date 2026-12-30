@@ -1,0 +1,275 @@
+//! Intégration au système : raccourci global, zone de notification, instance
+//! unique, lancement au démarrage. Hors Windows, tout est neutre : cela permet
+//! de développer et de tester l'interface ailleurs.
+
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+/// Demandes venues de l'extérieur de la fenêtre, lues par l'application.
+#[derive(Default)]
+pub struct Signals {
+    toggle_quick: AtomicBool,
+    show_full: AtomicBool,
+    quit: AtomicBool,
+}
+
+impl Signals {
+    pub fn take_toggle_quick(&self) -> bool {
+        self.toggle_quick.swap(false, SeqCst)
+    }
+    pub fn take_show_full(&self) -> bool {
+        self.show_full.swap(false, SeqCst)
+    }
+    pub fn take_quit(&self) -> bool {
+        self.quit.swap(false, SeqCst)
+    }
+}
+
+pub use imp::*;
+
+#[cfg(windows)]
+mod imp {
+    use super::Signals;
+    use eframe::egui;
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+    use std::path::PathBuf;
+    use std::sync::{Arc, atomic::Ordering::SeqCst};
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, POINT};
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, MB_ICONERROR, MessageBoxW,
+    };
+    use winreg::{RegKey, enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE}};
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain([0]).collect()
+    }
+
+    /// Événement nommé partagé entre les lancements successifs.
+    pub struct Instance(HANDLE);
+
+    /// `None` si l'application tourne déjà : elle est alors ramenée à l'écran.
+    pub fn single_instance() -> Option<Instance> {
+        let name = wide("Local\\KwikNote.Show");
+        // SAFETY: `name` est terminé par un zéro et vit pendant l'appel.
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+            if !event.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                SetEvent(event);
+                return None;
+            }
+            Some(Instance(event))
+        }
+    }
+
+    pub fn fatal(message: &str) {
+        let (text, title) = (wide(message), wide("KwikNote"));
+        // SAFETY: chaînes terminées par un zéro, valides pendant l'appel.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+    }
+
+    pub fn data_dir() -> Option<PathBuf> {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    }
+
+    pub fn system_font() -> Option<Vec<u8>> {
+        let windows = std::env::var_os("WINDIR")?;
+        std::fs::read(PathBuf::from(windows).join(r"Fonts\segoeui.ttf")).ok()
+    }
+
+    /// Coins arrondis de Windows 11 ; sans effet sous Windows 10.
+    pub fn round_corners(window: &winit::window::Window) {
+        use winit::platform::windows::{CornerPreference, WindowExtWindows};
+        window.set_corner_preference(CornerPreference::Round);
+    }
+
+    pub fn cursor_position() -> Option<(i32, i32)> {
+        let mut p = POINT { x: 0, y: 0 };
+        // SAFETY: `p` est un POINT valide.
+        (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
+    }
+
+    pub fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
+        std::process::Command::new("explorer").arg(path).spawn().map(drop)
+    }
+
+    fn autostart_command() -> std::io::Result<String> {
+        Ok(format!("\"{}\" --masque", std::env::current_exe()?.display()))
+    }
+
+    pub fn autostart() -> bool {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+            .and_then(|k| k.get_value::<String, _>("KwikNote"))
+            .is_ok()
+    }
+
+    /// Reprend le lancement automatique réglé quand l'app s'appelait Mémo.
+    pub fn migrate_autostart() {
+        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE);
+        if let Ok(key) = key {
+            if key.get_value::<String, _>("Memo").is_ok() && set_autostart(true).is_ok() {
+                let _ = key.delete_value("Memo");
+            }
+        }
+    }
+
+    /// Vrai si l'ancienne version, nommée Mémo, est ouverte.
+    pub fn old_version_running() -> bool {
+        let name = wide("Local\\MemoKnowledgeBase.Show");
+        // SAFETY: `name` est terminé par un zéro et vit pendant l'appel.
+        unsafe {
+            let event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+            if event.is_null() {
+                return false;
+            }
+            CloseHandle(event);
+            true
+        }
+    }
+
+    pub fn set_autostart(on: bool) -> std::io::Result<()> {
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
+        if on { key.set_value("KwikNote", &autostart_command()?) } else { key.delete_value("KwikNote") }
+    }
+
+    pub struct Platform {
+        hotkeys: Option<GlobalHotKeyManager>,
+        current: Option<HotKey>,
+        tray: Option<TrayIcon>,
+    }
+
+    impl Platform {
+        /// À appeler sur le fil de l'interface.
+        pub fn new(ctx: &egui::Context, instance: Instance, signals: &Arc<Signals>) -> Self {
+            let (c, s) = (ctx.clone(), signals.clone());
+            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+                if e.state() == HotKeyState::Pressed {
+                    s.toggle_quick.store(true, SeqCst);
+                    c.request_repaint();
+                }
+            }));
+
+            let (c, s) = (ctx.clone(), signals.clone());
+            TrayIconEvent::set_event_handler(Some(move |e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    s.show_full.store(true, SeqCst);
+                    c.request_repaint();
+                }
+            }));
+
+            let menu = Menu::new();
+            let open = MenuItem::new("Ouvrir KwikNote", true, None);
+            let quit = MenuItem::new("Quitter", true, None);
+            let built = menu.append(&open).and_then(|()| menu.append(&quit)).is_ok();
+            let (c, s, quit_id) = (ctx.clone(), signals.clone(), quit.id().clone());
+            MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
+                let signal = if e.id == quit_id { &s.quit } else { &s.show_full };
+                signal.store(true, SeqCst);
+                c.request_repaint();
+            })));
+            let tray = Icon::from_rgba(crate::ICON.to_vec(), 64, 64).ok().filter(|_| built).and_then(|icon| {
+                TrayIconBuilder::new()
+                    .with_menu(Box::new(menu))
+                    .with_menu_on_left_click(false)
+                    .with_tooltip("KwikNote")
+                    .with_icon(icon)
+                    .build()
+                    .ok()
+            });
+
+            if !instance.0.is_null() {
+                let (c, s, event) = (ctx.clone(), signals.clone(), instance.0 as usize);
+                std::thread::spawn(move || {
+                    // SAFETY: l'événement n'est jamais fermé avant la fin du processus.
+                    while unsafe { WaitForSingleObject(event as HANDLE, INFINITE) } == 0 {
+                        s.show_full.store(true, SeqCst);
+                        c.request_repaint();
+                    }
+                });
+            }
+
+            // Si l'exe a été déplacé, le lancement automatique doit suivre.
+            if autostart() {
+                let _ = set_autostart(true);
+            }
+            Self { hotkeys: GlobalHotKeyManager::new().ok(), current: None, tray }
+        }
+
+        /// Remplace le raccourci global. En cas d'échec, l'ancien reste actif.
+        pub fn set_hotkey(&mut self, keys: &str) -> Result<(), String> {
+            let manager = self.hotkeys.as_ref().ok_or("raccourcis globaux indisponibles")?;
+            let new: HotKey = keys.parse().map_err(|e| format!("{e}"))?;
+            if self.current == Some(new) {
+                return Ok(());
+            }
+            manager.register(new).map_err(|_| "déjà utilisé par une autre application".to_owned())?;
+            if let Some(old) = self.current.replace(new) {
+                let _ = manager.unregister(old);
+            }
+            Ok(())
+        }
+
+        /// Vrai s'il existe un moyen de rappeler la fenêtre une fois masquée.
+        pub fn can_hide(&self) -> bool {
+            self.tray.is_some() || self.current.is_some()
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::Signals;
+    use eframe::egui;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    pub struct Instance;
+    pub fn single_instance() -> Option<Instance> {
+        Some(Instance)
+    }
+    pub fn fatal(message: &str) {
+        eprintln!("{message}");
+    }
+    pub fn data_dir() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share"))
+    }
+    pub fn system_font() -> Option<Vec<u8>> {
+        None
+    }
+    pub fn round_corners(_: &winit::window::Window) {}
+    pub fn cursor_position() -> Option<(i32, i32)> {
+        None
+    }
+    pub fn open_folder(path: &Path) -> std::io::Result<()> {
+        std::process::Command::new("xdg-open").arg(path).spawn().map(drop)
+    }
+    pub fn autostart() -> bool {
+        false
+    }
+    pub fn migrate_autostart() {}
+    pub fn old_version_running() -> bool {
+        false
+    }
+    pub fn set_autostart(_on: bool) -> std::io::Result<()> {
+        Err(std::io::Error::other("disponible seulement sous Windows"))
+    }
+
+    pub struct Platform;
+    impl Platform {
+        pub fn new(_: &egui::Context, _: Instance, _: &Arc<Signals>) -> Self {
+            Self
+        }
+        pub fn set_hotkey(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn can_hide(&self) -> bool {
+            false
+        }
+    }
+}

@@ -1,0 +1,132 @@
+#![windows_subsystem = "windows"]
+
+mod app;
+mod glass;
+mod markdown;
+mod platform;
+mod search;
+mod store;
+mod theme;
+
+use eframe::egui;
+use std::path::{Path, PathBuf};
+
+/// Icône 64 × 64, RGBA.
+pub const ICON: &[u8] = include_bytes!("../assets/icon-64.rgba");
+
+/// Une base posée à côté de l'exe est prioritaire (usage portable, clé USB).
+fn database_path() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().ok();
+    let beside = exe.as_deref().and_then(Path::parent);
+    if let Some(path) = beside.into_iter().flat_map(|d| [d.join("kwiknote.db"), d.join("memo.db")]).find(|p| p.exists())
+    {
+        return Ok(path);
+    }
+    let base = platform::data_dir().ok_or("dossier de données introuvable")?;
+    prepare_database(&base)
+}
+
+/// Crée le dossier de données et y copie, la première fois, les fiches de
+/// l'époque où l'app s'appelait Mémo. L'ancienne base n'est pas modifiée.
+fn prepare_database(base: &Path) -> Result<PathBuf, String> {
+    let dir = base.join("KwikNote");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+    let path = dir.join("kwiknote.db");
+    let old = base.join("Memo").join("memo.db");
+    if !path.exists() && old.exists() {
+        store::Store::open(&old)
+            .map_err(Into::into)
+            .and_then(|s| s.copy_to(&path))
+            .map_err(|e| format!("Impossible de reprendre les fiches de {} : {e}", old.display()))?;
+    }
+    Ok(path)
+}
+
+/// DirectX 12 d'abord : c'est lui qui s'entend le mieux avec l'affichage de Windows.
+/// S'il manque, tout autre système graphique convient.
+fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+    use eframe::wgpu::{Adapter, Backend, DeviceType};
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
+        let usable = |a: &&Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+        let rank = |a: &&Adapter| {
+            let info = a.get_info();
+            let kind = match info.device_type {
+                DeviceType::DiscreteGpu => 0,
+                DeviceType::IntegratedGpu => 1,
+                _ => 2,
+            };
+            (info.device_type == DeviceType::Cpu, info.backend != Backend::Dx12, kind)
+        };
+        let best = adapters.iter().filter(usable).min_by_key(rank);
+        best.cloned().ok_or_else(|| "aucune carte graphique utilisable".to_owned())
+    }));
+    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
+}
+
+fn run() -> Result<(), String> {
+    let Some(instance) = platform::single_instance() else { return Ok(()) };
+    if platform::old_version_running() {
+        return Err("L'ancienne version, Mémo, est encore ouverte. Quitte-la, puis relance KwikNote.".into());
+    }
+    let path = database_path()?;
+    platform::migrate_autostart();
+    let open = || -> rusqlite::Result<_> {
+        let store = store::Store::open(&path)?;
+        let notes = store.load()?;
+        Ok((store, notes))
+    };
+    let (store, notes) = open().map_err(|e| format!("Impossible d'ouvrir {} : {e}", path.display()))?;
+    let hidden = std::env::args().any(|a| a == "--masque");
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("KwikNote")
+            .with_inner_size([1100.0, 680.0])
+            // Les boutons de fenêtre sont dessinés par l'app.
+            .with_decorations(false)
+            .with_min_inner_size([840.0, 480.0])
+            .with_icon(egui::IconData { rgba: ICON.to_vec(), width: 64, height: 64 }),
+        centered: true,
+        wgpu_options: graphics(),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "KwikNote",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, instance, store, notes, hidden)))),
+    )
+    .map_err(|e| format!("Affichage impossible : {e}"))
+}
+
+fn main() {
+    if let Err(message) = run() {
+        platform::fatal(&message);
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::{Note, Store};
+
+    #[test]
+    fn notes_from_memo_are_copied_once() {
+        let base = std::env::temp_dir().join(format!("kwiknote-test-migration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Memo")).unwrap();
+        let old = Store::open(&base.join("Memo/memo.db")).unwrap();
+        let note = |t: &str| Note { title: t.into(), ..Default::default() };
+        old.save(&mut note("a")).unwrap();
+
+        let path = prepare_database(&base).unwrap();
+        assert_eq!(Store::open(&path).unwrap().load().unwrap().len(), 1);
+        // Les lancements suivants gardent la nouvelle base.
+        old.save(&mut note("b")).unwrap();
+        Store::open(&prepare_database(&base).unwrap()).unwrap().delete(1).unwrap();
+        assert!(Store::open(&prepare_database(&base).unwrap()).unwrap().load().unwrap().is_empty());
+        assert_eq!(old.load().unwrap().len(), 2);
+    }
+}
