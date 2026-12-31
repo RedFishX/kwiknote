@@ -1,10 +1,7 @@
 # Code signing policy
 
-**Status:** KwikNote is applying to the [SignPath Foundation](https://signpath.org/)
-open source program. Until the application is accepted, releases are **not signed**.
-Once it is accepted, the following will apply:
-
-> Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+**Status:** the releases published on GitHub are currently **not signed**, so Windows may
+show a warning when they are started for the first time.
 
 ## Team roles
 
@@ -16,14 +13,14 @@ KwikNote is maintained by one person.
 | Approver | [@RedFishX](https://github.com/RedFishX) |
 
 - Changes proposed by anyone else come through pull requests and are reviewed before merging.
-- Every signing request is approved manually by the approver.
-- Multi-factor authentication is required on the GitHub and SignPath accounts of everyone listed above.
+- Any signature added in the future must be approved manually by the approver.
+- Multi-factor authentication is required on the accounts used to publish KwikNote.
 
-## What is signed
+## How releases are built
 
-Only `kwiknote.exe`, built from the source code of this repository by its
+`kwiknote.exe` is built from the source code of this repository by its
 [GitHub Actions workflow](.github/workflows/compilation.yml) on GitHub-hosted runners.
-Nothing is built or signed from a personal computer.
+Nothing is released from a personal computer.
 
 ## Privacy
 
@@ -32,5 +29,4 @@ See the [privacy policy](PRIVACY.md).
 
 ## Reporting a problem
 
-If a signed file looks suspicious, please [open an issue](https://github.com/RedFishX/kwiknote/issues).
-Signing will be suspended while the report is investigated.
+If a file looks suspicious, please [open an issue](https://github.com/RedFishX/kwiknote/issues).

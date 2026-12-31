@@ -35,13 +35,16 @@ mod imp {
     use std::sync::{Arc, atomic::Ordering::SeqCst};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, POINT};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, POINT};
     use windows_sys::Win32::System::Threading::{
         CreateEventW, INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, MB_ICONERROR, MessageBoxW,
     };
+    use windows::ApplicationModel::{Activation::ActivationKind, AppInstance, StartupTask, StartupTaskState};
+    use windows::core::h;
+    use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
     use winreg::{RegKey, enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE}};
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -77,6 +80,47 @@ mod imp {
         std::env::var_os("APPDATA").map(PathBuf::from)
     }
 
+    /// Vrai pour la version du Microsoft Store, isolée par Windows ; faux pour l'exe portable.
+    fn from_store() -> bool {
+        let mut length = 0;
+        // SAFETY: une longueur nulle autorise un tampon nul ; seul le code de retour compte.
+        unsafe { GetCurrentPackageFullName(&mut length, std::ptr::null_mut()) == ERROR_INSUFFICIENT_BUFFER }
+    }
+
+    /// Dossier réservé à la version du Store. Windows redirigerait en cachette
+    /// ce qu'elle écrirait dans `%APPDATA%`.
+    pub fn store_dir() -> Result<Option<PathBuf>, String> {
+        if !from_store() {
+            return Ok(None);
+        }
+        let path = windows::Storage::ApplicationData::Current().and_then(|d| d.LocalFolder()).and_then(|f| f.Path());
+        path.map(|p| Some(PathBuf::from(p.to_os_string()))).map_err(|e| format!("Dossier de l'application : {e}"))
+    }
+
+    /// Vrai si la version du Store est lancée par l'ouverture de session.
+    pub fn started_with_windows() -> bool {
+        let kind = || AppInstance::GetActivatedEventArgs()?.Kind();
+        from_store() && kind().is_ok_and(|k| k == ActivationKind::StartupTask)
+    }
+
+    /// Tâche de démarrage déclarée dans le paquet du Store. Sur un fil à part :
+    /// celui de l'interface ne doit pas attendre Windows en bloquant ses messages.
+    fn startup_task(change: Option<bool>) -> windows::core::Result<StartupTaskState> {
+        let task = move || {
+            let task = StartupTask::GetAsync(h!("KwikNote"))?.join()?;
+            match change {
+                Some(true) => task.RequestEnableAsync()?.join(),
+                Some(false) => task.Disable().and_then(|()| task.State()),
+                None => task.State(),
+            }
+        };
+        std::thread::spawn(task).join().unwrap_or_else(|_| Ok(StartupTaskState::Disabled))
+    }
+
+    fn is_on(state: StartupTaskState) -> bool {
+        state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy
+    }
+
     pub fn system_font() -> Option<Vec<u8>> {
         let windows = std::env::var_os("WINDIR")?;
         std::fs::read(PathBuf::from(windows).join(r"Fonts\segoeui.ttf")).ok()
@@ -103,6 +147,9 @@ mod imp {
     }
 
     pub fn autostart() -> bool {
+        if from_store() {
+            return startup_task(None).is_ok_and(is_on);
+        }
         RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey(RUN_KEY)
             .and_then(|k| k.get_value::<String, _>("KwikNote"))
@@ -111,6 +158,9 @@ mod imp {
 
     /// Reprend le lancement automatique réglé quand l'app s'appelait Mémo.
     pub fn migrate_autostart() {
+        if from_store() {
+            return;
+        }
         let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE);
         if let Ok(key) = key {
             if key.get_value::<String, _>("Memo").is_ok() && set_autostart(true).is_ok() {
@@ -134,6 +184,12 @@ mod imp {
     }
 
     pub fn set_autostart(on: bool) -> std::io::Result<()> {
+        if from_store() {
+            let state = startup_task(Some(on)).map_err(std::io::Error::other)?;
+            // Windows garde la main quand on l'a désactivé dans ses propres réglages.
+            let refused = "à changer dans Paramètres Windows > Applications > Démarrage";
+            return if is_on(state) == on { Ok(()) } else { Err(std::io::Error::other(refused)) };
+        }
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
         if on { key.set_value("KwikNote", &autostart_command()?) } else { key.delete_value("KwikNote") }
     }
@@ -195,7 +251,7 @@ mod imp {
             }
 
             // Si l'exe a été déplacé, le lancement automatique doit suivre.
-            if autostart() {
+            if !from_store() && autostart() {
                 let _ = set_autostart(true);
             }
             Self { hotkeys: GlobalHotKeyManager::new().ok(), current: None, tray }
@@ -238,6 +294,12 @@ mod imp {
     }
     pub fn data_dir() -> Option<PathBuf> {
         Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share"))
+    }
+    pub fn store_dir() -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
+    pub fn started_with_windows() -> bool {
+        false
     }
     pub fn system_font() -> Option<Vec<u8>> {
         None

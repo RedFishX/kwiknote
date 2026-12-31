@@ -23,18 +23,20 @@ fn database_path() -> Result<PathBuf, String> {
         return Ok(path);
     }
     let base = platform::data_dir().ok_or("dossier de données introuvable")?;
-    prepare_database(&base)
+    let (own, memo) = (base.join("KwikNote"), base.join("Memo/memo.db"));
+    match platform::store_dir()? {
+        Some(dir) => prepare_database(&dir, &[own.join("kwiknote.db"), memo]),
+        None => prepare_database(&own, &[memo]),
+    }
 }
 
-/// Crée le dossier de données et y copie, la première fois, les fiches de
-/// l'époque où l'app s'appelait Mémo. L'ancienne base n'est pas modifiée.
-fn prepare_database(base: &Path) -> Result<PathBuf, String> {
-    let dir = base.join("KwikNote");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+/// Crée le dossier de données et y copie, la première fois, les fiches d'une version
+/// précédente : exe portable, ou Mémo, l'ancien nom de l'app. L'original reste intact.
+fn prepare_database(dir: &Path, previous: &[PathBuf]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
     let path = dir.join("kwiknote.db");
-    let old = base.join("Memo").join("memo.db");
-    if !path.exists() && old.exists() {
-        store::Store::open(&old)
+    if let (false, Some(old)) = (path.exists(), previous.iter().find(|p| p.exists())) {
+        store::Store::open(old)
             .map_err(Into::into)
             .and_then(|s| s.copy_to(&path))
             .map_err(|e| format!("Impossible de reprendre les fiches de {} : {e}", old.display()))?;
@@ -78,7 +80,7 @@ fn run() -> Result<(), String> {
         Ok((store, notes))
     };
     let (store, notes) = open().map_err(|e| format!("Impossible d'ouvrir {} : {e}", path.display()))?;
-    let hidden = std::env::args().any(|a| a == "--masque");
+    let hidden = std::env::args().any(|a| a == "--masque") || platform::started_with_windows();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -113,7 +115,7 @@ mod tests {
     use store::{Note, Store};
 
     #[test]
-    fn notes_from_memo_are_copied_once() {
+    fn previous_notes_are_copied_once() {
         let base = std::env::temp_dir().join(format!("kwiknote-test-migration-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("Memo")).unwrap();
@@ -121,12 +123,13 @@ mod tests {
         let note = |t: &str| Note { title: t.into(), ..Default::default() };
         old.save(&mut note("a")).unwrap();
 
-        let path = prepare_database(&base).unwrap();
-        assert_eq!(Store::open(&path).unwrap().load().unwrap().len(), 1);
+        let (dir, previous) = (base.join("KwikNote"), [base.join("absente.db"), base.join("Memo/memo.db")]);
+        let prepare = || prepare_database(&dir, &previous).unwrap();
+        assert_eq!(Store::open(&prepare()).unwrap().load().unwrap().len(), 1);
         // Les lancements suivants gardent la nouvelle base.
         old.save(&mut note("b")).unwrap();
-        Store::open(&prepare_database(&base).unwrap()).unwrap().delete(1).unwrap();
-        assert!(Store::open(&prepare_database(&base).unwrap()).unwrap().load().unwrap().is_empty());
+        Store::open(&prepare()).unwrap().delete(1).unwrap();
+        assert!(Store::open(&prepare()).unwrap().load().unwrap().is_empty());
         assert_eq!(old.load().unwrap().len(), 2);
     }
 }

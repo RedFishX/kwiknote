@@ -61,10 +61,16 @@ Décocher *Lancer KwikNote avec Windows* dans *Réglages* si l'option est active
 *Quitter*, puis supprimer `kwiknote.exe`. Pour effacer aussi les fiches, supprimer le dossier
 `%APPDATA%\KwikNote`.
 
+**Version du Microsoft Store :** les fiches sont dans un dossier réservé à l'app (*Ouvrir le
+dossier* dans *Réglages*). Windows l'efface à la désinstallation : cliquer d'abord sur
+*Exporter*, puis copier le dossier ailleurs.
+
 ## Compiler
 
 Sous Windows : `cargo build --release`. Depuis Linux, avec `gcc-mingw-w64-x86-64` :
 `cargo build --release --target x86_64-pc-windows-gnu`.
+
+Paquet du Microsoft Store, sous Windows : `store/paquet.ps1 -Exe kwiknote.exe`.
 
 Tests : `cargo test`. Mesure de vitesse : `cargo test --release -- --ignored --nocapture bench`.
 

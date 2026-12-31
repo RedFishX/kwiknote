@@ -147,7 +147,7 @@ impl App {
             hotkey,
             hotkey_error,
             hide_on_blur,
-            autostart: platform::autostart(),
+            autostart: false,
         };
         app.search();
         app.select_row(0);
@@ -949,6 +949,7 @@ impl App {
         ui.painter().text(at + vec2(30.0, 0.0), Align2::LEFT_CENTER, "Réglages", theme::body(14.0), theme::TEXT);
         if response.clicked() {
             self.settings_open = true;
+            self.autostart = platform::autostart();
         }
 
         let list = Rect::from_min_max(

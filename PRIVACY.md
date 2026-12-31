@@ -5,10 +5,12 @@ It has no account, no telemetry, no advertising and no update check.
 
 - **Notes and settings** are stored only on your computer, in `%APPDATA%\KwikNote`
   (or next to the program if you put a `kwiknote.db` file there). They are not encrypted.
+  The Microsoft Store version keeps them in its own folder,
+  `%LOCALAPPDATA%\Packages\<KwikNote>\LocalState`, which Windows deletes when the app is uninstalled.
 - **Web links** in a note open in your browser, only when you click them.
 - **Start with Windows** is off by default. Turning it on in the settings adds a `KwikNote`
   value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`;
-  turning it off removes it.
+  turning it off removes it. The Microsoft Store version uses the Windows startup apps list instead.
 
 ---
 
