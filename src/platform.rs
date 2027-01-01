@@ -65,6 +65,7 @@ pub fn clipboard() -> Clip {
 #[cfg(windows)]
 mod imp {
     use super::{Pick, Shortcut, Signals};
+    use crate::lang::{tr, trf};
     use eframe::egui;
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
     use std::path::PathBuf;
@@ -130,10 +131,17 @@ mod imp {
             return Ok(None);
         }
         let path = windows::Storage::ApplicationData::Current().and_then(|d| d.LocalFolder()).and_then(|f| f.Path());
-        path.map(|p| Some(PathBuf::from(p.to_os_string()))).map_err(|e| format!("Dossier de l'application : {e}"))
+        path.map(|p| Some(PathBuf::from(p.to_os_string()))).map_err(|e| trf!("App folder: {e}", "Dossier de l'application : {e}"))
     }
 
     /// Vrai si la version du Store est lancée par l'ouverture de session.
+    /// Langue d'affichage de Windows.
+    pub fn in_french() -> bool {
+        const FRENCH: u16 = 0x0c;
+        let language = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+        language & 0x3ff == FRENCH
+    }
+
     pub fn started_with_windows() -> bool {
         let kind = || AppInstance::GetActivatedEventArgs()?.Kind();
         from_store() && kind().is_ok_and(|k| k == ActivationKind::StartupTask)
@@ -168,11 +176,11 @@ mod imp {
         std::thread::spawn(move || {
             let chosen = match what {
                 Pick::BackupFolder => {
-                    dialog.set_title("Dossier de sauvegarde").pick_folder().map(|p| vec![p])
+                    dialog.set_title(tr("Backup folder", "Dossier de sauvegarde")).pick_folder().map(|p| vec![p])
                 }
                 Pick::FilesToImport => dialog
-                    .set_title("Importer des fiches")
-                    .add_filter("Sauvegardes et textes", &["db", "md", "txt"])
+                    .set_title(tr("Import notes", "Importer des fiches"))
+                    .add_filter(tr("Backups and text files", "Sauvegardes et textes"), &["db", "md", "txt"])
                     .pick_files(),
             };
             done(chosen.unwrap_or_default());
@@ -240,7 +248,7 @@ mod imp {
         if from_store() {
             let state = startup_task(Some(on)).map_err(std::io::Error::other)?;
             // Windows garde la main quand on l'a désactivé dans ses propres réglages.
-            let refused = "à changer dans Paramètres Windows > Applications > Démarrage";
+            let refused = tr("change it in Windows Settings > Apps > Startup", "à changer dans Paramètres Windows > Applications > Démarrage");
             return if is_on(state) == on { Ok(()) } else { Err(std::io::Error::other(refused)) };
         }
         let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY)?;
@@ -277,8 +285,8 @@ mod imp {
             }));
 
             let menu = Menu::new();
-            let open = MenuItem::new("Ouvrir KwikNote", true, None);
-            let quit = MenuItem::new("Quitter", true, None);
+            let open = MenuItem::new(tr("Open KwikNote", "Ouvrir KwikNote"), true, None);
+            let quit = MenuItem::new(tr("Quit", "Quitter"), true, None);
             let built = menu.append(&open).and_then(|()| menu.append(&quit)).is_ok();
             let (c, s, quit_id) = (ctx.clone(), signals.clone(), quit.id().clone());
             MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
@@ -316,13 +324,13 @@ mod imp {
 
         /// Remplace le raccourci global. En cas d'échec, l'ancien reste actif.
         pub fn set_hotkey(&mut self, shortcut: Shortcut, keys: &str) -> Result<(), String> {
-            let manager = self.hotkeys.as_ref().ok_or("raccourcis globaux indisponibles")?;
+            let manager = self.hotkeys.as_ref().ok_or(tr("global shortcuts are not available", "raccourcis globaux indisponibles"))?;
             let new: HotKey = keys.parse().map_err(|e| format!("{e}"))?;
             let current = &mut self.current[shortcut as usize];
             if *current == Some(new) {
                 return Ok(());
             }
-            manager.register(new).map_err(|_| "déjà utilisé par une autre application".to_owned())?;
+            manager.register(new).map_err(|_| tr("already used by another app", "déjà utilisé par une autre application").to_owned())?;
             if let Shortcut::Capture = shortcut {
                 self.capture.store(new.id(), SeqCst);
             }
@@ -342,6 +350,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::{Pick, Shortcut, Signals};
+    use crate::lang::tr;
     use eframe::egui;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -358,6 +367,9 @@ mod imp {
     }
     pub fn store_dir() -> Result<Option<PathBuf>, String> {
         Ok(None)
+    }
+    pub fn in_french() -> bool {
+        std::env::var("LANG").is_ok_and(|l| l.starts_with("fr"))
     }
     pub fn started_with_windows() -> bool {
         false
@@ -383,7 +395,7 @@ mod imp {
         false
     }
     pub fn set_autostart(_on: bool) -> std::io::Result<()> {
-        Err(std::io::Error::other("disponible seulement sous Windows"))
+        Err(std::io::Error::other(tr("only available on Windows", "disponible seulement sous Windows")))
     }
 
     pub struct Platform;

@@ -1,101 +1,99 @@
 # KwikNote
 
-Base de connaissances personnelle pour Windows, à recherche instantanée. Un seul
-`kwiknote.exe`, sans installation ni droits administrateur. Aucune donnée n'est
-envoyée sur Internet.
+**English** · [Français](README.fr.md)
 
-![La fenêtre de KwikNote](docs/apercu-fenetre.png)
+A personal knowledge base for Windows with instant search. A single `kwiknote.exe`: no
+installer, no administrator rights. Nothing is ever sent over the Internet.
 
-*In English: KwikNote is a small, portable and offline knowledge base for Windows. Type your
-notes, then find them instantly from anywhere with a global shortcut (Ctrl+Alt+K). The
-interface is in French.*
+![The KwikNote window](docs/window.png)
 
-## Télécharger
+The interface is in English or French, depending on the Windows display language.
 
-[Dernière version](https://github.com/RedFishX/kwiknote/releases/latest) : télécharger
-`kwiknote-windows.zip`, l'extraire, puis lancer `kwiknote.exe`.
+## Download
 
-Voir aussi : [Code signing policy](CODE_SIGNING_POLICY.md) · [Confidentialité](PRIVACY.md)
+[Latest release](https://github.com/RedFishX/kwiknote/releases/latest): download
+`kwiknote-windows.zip`, extract it, then run `kwiknote.exe`.
 
-## Utilisation
+The program is not signed, so Windows may show a warning the first time.
 
-- **Ctrl+Alt+K**, depuis n'importe où : ouvre la barre rapide.
-- **Ctrl+Alt+N**, depuis n'importe où : crée une fiche avec le texte ou l'image que tu viens de copier.
-- Les deux raccourcis se changent dans *Réglages*.
-- **Fermer la fenêtre** ne quitte pas l'app : elle reste près de l'horloge. Pour quitter : clic droit sur l'icône, ou bouton dans *Réglages*.
-- Les fiches sont enregistrées automatiquement une demi-seconde après la dernière frappe.
+See also: [Code signing policy](CODE_SIGNING_POLICY.md) · [Privacy](PRIVACY.md)
 
-| Touche | Action |
+## Usage
+
+- **Ctrl+Alt+K**, from anywhere: opens the quick bar.
+- **Ctrl+Alt+N**, from anywhere: creates a note with the text or image you just copied.
+- Both shortcuts can be changed in *Settings*.
+- **Closing the window** does not quit the app: it stays near the clock. To quit, right-click its icon or use the button in *Settings*.
+- Notes are saved automatically half a second after the last keystroke.
+
+| Key | Action |
 |---|---|
-| Haut / Bas | choisir une fiche |
-| Entrée (barre rapide) | ouvrir la fiche dans la fenêtre complète |
-| Ctrl+Entrée (barre rapide) | copier le contenu et fermer |
-| Échap (barre rapide) | fermer |
-| Clic droit sur une fiche | épingler, copier le texte, supprimer |
-| Ctrl+V dans une fiche | coller du texte ou une image |
-| Ctrl+N | nouvelle fiche (reprend la recherche comme titre s'il n'y a aucun résultat) |
-| Ctrl+F ou Ctrl+K (fenêtre complète) | aller à la recherche |
+| Up / Down | choose a note |
+| Enter (quick bar) | open the note in the full window |
+| Ctrl+Enter (quick bar) | copy the text and close |
+| Esc (quick bar) | close |
+| Right-click on a note | pin, copy text, delete |
+| Ctrl+V in a note | paste text or an image |
+| Ctrl+N | new note (uses the search as its title when there are no results) |
+| Ctrl+F or Ctrl+K (full window) | go to the search box |
 
-## Mise en forme
+## Formatting
 
-Le texte est mis en forme pendant la frappe : `# titre`, `## sous-titre`, `` `code` ``,
-blocs de code entre deux lignes de trois accents graves, et cases à cocher cliquables avec `- [ ] `.
-Les symboles n'apparaissent que sur la ligne en cours de frappe. *Copier* copie un bloc de code.
+Text is formatted as you type: `# heading`, `## subheading`, `` `code` ``, code blocks between
+two lines of three backticks, and clickable checkboxes with `- [ ] `. The symbols only show on
+the line you are editing. *Copy* copies a code block.
 
-Une capture d'écran se colle avec Ctrl+V ; un fichier image se glisse sur la fenêtre. Un clic
-agrandit l'image. Les images sont enregistrées avec les fiches.
+Paste a screenshot with Ctrl+V, or drag an image file onto the window. Click an image to enlarge
+it. Images are stored with the notes.
 
-L'épingle garde une fiche en haut de la liste.
+Pinned notes stay at the top of the list.
 
-## Recherche
+## Search
 
-- Accents et majuscules ignorés : `conges` trouve « Congés ».
-- Tous les mots doivent être présents ; un début de mot suffit : `vpn redem`.
-- `#rh` limite aux fiches portant l'étiquette « rh » ; un clic sur l'étiquette d'une fiche fait la même recherche.
-- Une faute de frappe est corrigée quand rien ne correspond.
+- Accents and case are ignored: `resume` finds “Résumé”.
+- Every word must be present, but the start of a word is enough: `vpn rest`.
+- `#hr` only shows notes tagged “hr”; clicking a tag in a note does the same search.
+- Typos are corrected when nothing matches.
 
-## Données
+## Your data
 
-`%APPDATA%\KwikNote\kwiknote.db` (SQLite), avec une copie par jour dans `sauvegardes`
-(les 7 dernières, ou 3 au-delà de 50 Mo). Si un fichier `kwiknote.db` se trouve à côté de l'exe, c'est lui qui
-est utilisé (clé USB). Au premier lancement, les fiches de l'ancienne version (Mémo)
-sont copiées depuis `%APPDATA%\Memo`, qui reste intact.
+Notes are in `%APPDATA%\KwikNote\kwiknote.db` (SQLite), with one copy per day in `backups`
+(`sauvegardes` in French, or if it already exists). The last 7 copies are kept, or 3 above 50 MB.
+If there is a `kwiknote.db` file next to the program, it is used instead (USB stick).
 
-**Sauvegarder ailleurs :** dans *Réglages*, choisir un dossier (OneDrive, clé USB…). KwikNote y
-garde les mêmes copies, mises à jour quand la fenêtre se ferme.
+**Backing up elsewhere:** in *Settings*, choose a folder (OneDrive, a USB stick…). KwikNote keeps
+the same copies there, updated when you close the window.
 
-**Récupérer ou changer d'ordinateur :** *Importer*, puis choisir une sauvegarde (`.db`) ou des
-fichiers `.md` ou `.txt`. Les fiches sont ajoutées, rien n'est remplacé, et celles qui existent
-déjà à l'identique sont ignorées.
+**Recovering notes or changing computers:** *Import*, then choose a backup (`.db`) or `.md` or
+`.txt` files. Notes are added, nothing is replaced, and identical notes are skipped.
 
-## Désinstaller
+## Updating
 
-Décocher *Lancer KwikNote avec Windows* dans *Réglages* si l'option est active, cliquer sur
-*Quitter*, puis supprimer `kwiknote.exe`. Pour effacer aussi les fiches, supprimer le dossier
-`%APPDATA%\KwikNote`.
+KwikNote never checks for updates. Click *Quit* in *Settings*, replace `kwiknote.exe` with the new
+one, and start it again. Your notes and settings are kept.
 
-**Version du Microsoft Store :** les fiches sont dans un dossier réservé à l'app (*Ouvrir le
-dossier* dans *Réglages*). Windows l'efface à la désinstallation : cliquer d'abord sur
-*Exporter*, puis copier le dossier ailleurs, ou choisir un dossier de sauvegarde.
+## Uninstalling
 
-## Compiler
+Turn off *Start KwikNote with Windows* in *Settings* if it is on, click *Quit*, then delete
+`kwiknote.exe`. To delete your notes as well, delete the `%APPDATA%\KwikNote` folder.
 
-Sous Windows : `cargo build --release`. Depuis Linux, avec `gcc-mingw-w64-x86-64` :
+**Microsoft Store version:** notes are kept in a folder reserved for the app (*Open folder* in
+*Settings*), which Windows deletes when the app is uninstalled. Click *Export* first and copy the
+folder elsewhere, or choose a backup folder.
+
+## Building
+
+On Windows: `cargo build --release`. From Linux, with `gcc-mingw-w64-x86-64`:
 `cargo build --release --target x86_64-pc-windows-gnu`.
 
-Paquet du Microsoft Store, sous Windows : `store/paquet.ps1 -Exe kwiknote.exe`.
+Microsoft Store package, on Windows: `store/paquet.ps1 -Exe kwiknote.exe`.
 
-Tests : `cargo test`. Mesure de vitesse : `cargo test --release -- --ignored --nocapture bench`.
+Tests: `cargo test`. Speed test: `cargo test --release -- --ignored --nocapture bench`.
 
-## Design et polices
+The comments in the code are in French. Interface text is written in both languages side by side,
+with `tr("English", "Français")`; the language is chosen in `src/lang.rs`.
 
-La fenêtre dessine elle-même ses boutons ; elle se déplace par la bande du haut et se
-redimensionne par les bords. Le verre
-dépoli de la colonne est une image livrée avec l'app (`assets/fond.png`).
+## License
 
-Polices embarquées : Inter et JetBrains Mono (licence OFL, textes dans `assets/fonts`),
-icônes Material Symbols (licence Apache 2.0).
-
-## Licence
-
-MIT, voir `LICENSE`. Les polices et les icônes gardent leur propre licence (`assets/fonts`).
+MIT, see `LICENSE`. Embedded fonts: Inter and JetBrains Mono (OFL), and Material Symbols icons
+(Apache 2.0); their licenses are in `assets/fonts`.

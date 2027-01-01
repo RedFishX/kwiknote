@@ -4,12 +4,14 @@ mod app;
 mod exchange;
 mod glass;
 mod images;
+mod lang;
 mod markdown;
 mod platform;
 mod search;
 mod store;
 mod theme;
 
+use lang::{tr, trf};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +26,7 @@ fn database_path() -> Result<PathBuf, String> {
     {
         return Ok(path);
     }
-    let base = platform::data_dir().ok_or("dossier de données introuvable")?;
+    let base = platform::data_dir().ok_or(tr("data folder not found", "dossier de données introuvable"))?;
     let (own, memo) = (base.join("KwikNote"), base.join("Memo/memo.db"));
     match platform::store_dir()? {
         Some(dir) => prepare_database(&dir, &[own.join("kwiknote.db"), memo]),
@@ -35,11 +37,11 @@ fn database_path() -> Result<PathBuf, String> {
 /// Crée le dossier de données et y copie, la première fois, les fiches d'une version
 /// précédente : exe portable, ou Mémo, l'ancien nom de l'app. L'original reste intact.
 fn prepare_database(dir: &Path, previous: &[PathBuf]) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| trf!("{}: {e}", "{} : {e}", dir.display()))?;
     let path = dir.join("kwiknote.db");
     if let (false, Some(old)) = (path.exists(), previous.iter().find(|p| p.exists())) {
         store::copy(old, &path)
-            .map_err(|e| format!("Impossible de reprendre les fiches de {} : {e}", old.display()))?;
+            .map_err(|e| trf!("Could not copy the notes from {}: {e}", "Impossible de reprendre les fiches de {} : {e}", old.display()))?;
     }
     Ok(path)
 }
@@ -62,7 +64,7 @@ fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
             (info.device_type == DeviceType::Cpu, info.backend != Backend::Dx12, kind)
         };
         let best = adapters.iter().filter(usable).min_by_key(rank);
-        best.cloned().ok_or_else(|| "aucune carte graphique utilisable".to_owned())
+        best.cloned().ok_or_else(|| tr("no usable graphics card", "aucune carte graphique utilisable").to_owned())
     }));
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }
 }
@@ -70,7 +72,7 @@ fn graphics() -> eframe::egui_wgpu::WgpuConfiguration {
 fn run() -> Result<(), String> {
     let Some(instance) = platform::single_instance() else { return Ok(()) };
     if platform::old_version_running() {
-        return Err("L'ancienne version, Mémo, est encore ouverte. Quitte-la, puis relance KwikNote.".into());
+        return Err(tr("The old version, Mémo, is still open. Quit it, then start KwikNote again.", "L'ancienne version, Mémo, est encore ouverte. Quitte-la, puis relance KwikNote.").into());
     }
     let path = database_path()?;
     platform::migrate_autostart();
@@ -79,7 +81,7 @@ fn run() -> Result<(), String> {
         let notes = store.load()?;
         Ok((store, notes))
     };
-    let (store, notes) = open().map_err(|e| format!("Impossible d'ouvrir {} : {e}", path.display()))?;
+    let (store, notes) = open().map_err(|e| trf!("Could not open {}: {e}", "Impossible d'ouvrir {} : {e}", path.display()))?;
     let hidden = std::env::args().any(|a| a == "--masque") || platform::started_with_windows();
 
     let options = eframe::NativeOptions {
@@ -99,7 +101,7 @@ fn run() -> Result<(), String> {
         options,
         Box::new(move |cc| Ok(Box::new(app::App::new(&cc.egui_ctx, instance, store, notes, hidden)))),
     )
-    .map_err(|e| format!("Affichage impossible : {e}"))
+    .map_err(|e| trf!("Could not show the window: {e}", "Affichage impossible : {e}"))
 }
 
 fn main() {

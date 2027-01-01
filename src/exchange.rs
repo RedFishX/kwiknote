@@ -1,6 +1,7 @@
 //! Ce qui entre et sort de l'app : sauvegardes, export en Markdown et import.
 
 use crate::images;
+use crate::lang::{tr, trf};
 use crate::markdown;
 use crate::store::{self, Note, Store, date, now};
 use std::collections::{HashMap, HashSet};
@@ -44,7 +45,10 @@ fn back_up(db: &Path, dir: &Path, prefix: &str, refresh: bool) -> Outcome<()> {
 
 /// Sauvegarde du jour, à côté de la base.
 pub fn daily_backup(db: &Path) -> Outcome<()> {
-    let dir = db.parent().unwrap_or(Path::new(".")).join("sauvegardes");
+    let folder = db.parent().unwrap_or(Path::new("."));
+    // Nom français jusqu'à la version 0.2 : continuer dans le même dossier.
+    let old = folder.join("sauvegardes");
+    let dir = if old.is_dir() { old } else { folder.join(tr("backups", "sauvegardes")) };
     std::fs::create_dir_all(&dir)?;
     back_up(db, &dir, "kwiknote-", false)
 }
@@ -53,7 +57,7 @@ pub fn daily_backup(db: &Path) -> Outcome<()> {
 /// qui partagent ce dossier n'écrasent leurs copies.
 pub fn back_up_to(db: &Path, dir: &Path) -> Outcome<()> {
     if !dir.is_dir() {
-        return Err(format!("dossier introuvable, {}", dir.display()).into());
+        return Err(trf!("folder not found, {}", "dossier introuvable, {}", dir.display()).into());
     }
     let computer = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
     back_up(db, dir, &format!("KwikNote {computer} "), true)
@@ -108,7 +112,7 @@ pub fn import<'a>(store: &Store, existing: impl Iterator<Item = &'a Note>, files
             let is_db = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("db"));
             let read = if is_db { read_database(store, file) } else { read_text(store, file).map(|n| vec![n]) };
             let name = file.file_name().unwrap_or_default().to_string_lossy();
-            for mut note in read.map_err(|e| format!("{name} : {e}"))? {
+            for mut note in read.map_err(|e| trf!("{name}: {e}", "{name} : {e}"))? {
                 if !seen.insert(key(&note)) {
                     done.known += 1;
                     continue;
@@ -127,10 +131,10 @@ fn read_database(store: &Store, file: &Path) -> Outcome<Vec<Note>> {
     let copy = std::env::temp_dir().join(format!("kwiknote-import-{}.db", std::process::id()));
     std::fs::copy(file, &copy)?;
     let read = || -> Outcome<Vec<Note>> {
-        let source = Store::open(&copy).map_err(|_| "ce n'est pas une sauvegarde de KwikNote")?;
+        let source = Store::open(&copy).map_err(|_| tr("this is not a KwikNote backup", "ce n'est pas une sauvegarde de KwikNote"))?;
         let mut notes = source.load()?;
         if notes.is_empty() {
-            return Err("aucune fiche dans ce fichier".into());
+            return Err(tr("there are no notes in this file", "aucune fiche dans ce fichier").into());
         }
         let mut moved: HashMap<i64, i64> = HashMap::new();
         for note in &mut notes {
@@ -149,7 +153,7 @@ fn read_database(store: &Store, file: &Path) -> Outcome<Vec<Note>> {
 }
 
 fn read_text(store: &Store, file: &Path) -> Outcome<Note> {
-    let text = String::from_utf8(std::fs::read(file)?).map_err(|_| "ce n'est pas un fichier texte")?;
+    let text = String::from_utf8(std::fs::read(file)?).map_err(|_| tr("this is not a text file", "ce n'est pas un fichier texte"))?;
     let mut note = parse_text(text.trim_start_matches('\u{feff}'), &file.file_stem().unwrap_or_default().to_string_lossy());
     let changed = std::fs::metadata(file)?.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     note.updated = changed.map_or_else(now, |d| d.as_secs() as i64);

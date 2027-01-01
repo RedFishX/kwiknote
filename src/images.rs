@@ -1,5 +1,6 @@
 //! Images des fiches : conversion, chargement en arrière-plan et affichage.
 
+use crate::lang::tr;
 use crate::markdown::{self, Doc};
 use crate::store::{Picture, Store};
 use crate::theme::{self, icon};
@@ -170,12 +171,12 @@ impl Images {
                 ui.painter().rect_filled(rect, 8.0, theme::SOFT);
                 if matches!(self.textures.get(id), Some(Texture::Broken)) {
                     let center = rect.center();
-                    ui.painter().text(center, Align2::CENTER_CENTER, "Image introuvable", theme::body(14.0), theme::MUTED);
+                    ui.painter().text(center, Align2::CENTER_CENTER, tr("Image not found", "Image introuvable"), theme::body(14.0), theme::MUTED);
                 }
             }
             ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, theme::shade(0.12)), StrokeKind::Inside);
             let response = ui.interact(rect, ui.scope_id().with(("image", i)), Sense::click());
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Agrandir l'image"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Enlarge image", "Agrandir l'image")));
             theme::focus_ring(ui, &response, rect);
             if texture.is_some() && response.clicked() {
                 self.zoomed = Some(*id);
@@ -185,7 +186,7 @@ impl Images {
                 ui.painter().rect_filled(trash, 8.0, theme::PAPER);
                 let button = egui::UiBuilder::new().max_rect(trash);
                 let clicked = ui.scope_builder(button, |ui| {
-                    theme::icon_button(ui, icon::DELETE, "Retirer l'image", theme::TEXT, false).clicked()
+                    theme::icon_button(ui, icon::DELETE, tr("Remove image", "Retirer l'image"), theme::TEXT, false).clicked()
                 });
                 if clicked.inner {
                     removed = Some(line.clone());

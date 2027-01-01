@@ -14,7 +14,7 @@ Copy-Item "$PSScriptRoot\AppxManifest.xml" $paquet
 Copy-Item "$PSScriptRoot\images" $paquet -Recurse
 
 # Index des images par taille. Sans découpage : un seul paquet contient tout.
-& "$outils\makepri.exe" createconfig /cf "$temp\pri.xml" /dq fr-FR /o; Verifier
+& "$outils\makepri.exe" createconfig /cf "$temp\pri.xml" /dq en-US /o; Verifier
 [xml]$config = Get-Content "$temp\pri.xml"
 $decoupage = $config.resources.SelectSingleNode("packaging")
 if ($decoupage) { [void]$config.resources.RemoveChild($decoupage) }

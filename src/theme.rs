@@ -1,6 +1,7 @@
 //! Couleurs, polices et petits composants du design : une colonne de verre
 //! dépoli, une feuille blanche, et le moins de cadres possible.
 
+use crate::lang::tr;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, Sense, Shadow,
     Stroke, StrokeKind, Ui, pos2, vec2,
@@ -216,10 +217,10 @@ pub const CAPTION_WIDTH: f32 = 46.0;
 /// Boutons de fenêtre, dessinés comme ceux de Windows.
 pub fn caption_button(ui: &Ui, rect: Rect, kind: Caption) -> bool {
     let label = match kind {
-        Caption::Minimize => "Réduire",
-        Caption::Maximize => "Agrandir",
-        Caption::Restore => "Restaurer",
-        Caption::Close => "Fermer",
+        Caption::Minimize => tr("Minimize", "Réduire"),
+        Caption::Maximize => tr("Maximize", "Agrandir"),
+        Caption::Restore => tr("Restore", "Restaurer"),
+        Caption::Close => tr("Close", "Fermer"),
     };
     let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));

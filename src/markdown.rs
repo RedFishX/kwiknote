@@ -3,6 +3,7 @@
 //! enregistré n'est jamais modifié par l'affichage : les symboles sont seulement
 //! masqués, sauf à l'endroit où se trouve le curseur.
 
+use crate::lang::tr;
 use crate::theme::{self, icon};
 use eframe::egui::{
     self, Align2, Color32, FontId, Galley, Margin, Pos2, Rect, Shape, TextFormat,
@@ -305,9 +306,9 @@ pub fn copy_buttons(ui: &egui::Ui, text: &str, doc: &Doc, galley: &Galley, origi
         if content.trim().is_empty() || !ui.is_rect_visible(rect) {
             continue;
         }
-        let id = ui.scope_id().with(("copier", i));
+        let id = ui.scope_id().with((tr("copy", "copier"), i));
         let response = ui.interact(rect, id, egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Copier"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Copy", "Copier")));
         let now = ui.input(|i| i.time);
         if response.clicked() {
             ui.ctx().copy_text(content.to_owned());
@@ -319,7 +320,7 @@ pub fn copy_buttons(ui: &egui::Ui, text: &str, doc: &Doc, galley: &Galley, origi
         }
         // Opaque : une longue ligne de code peut passer dessous.
         ui.painter().rect_filled(rect, 6.0, if response.hovered() { theme::SOFT_HOVER } else { theme::SOFT });
-        let label = if copied { "Copié" } else { "Copier" };
+        let label = if copied { tr("Copied", "Copié") } else { tr("Copy", "Copier") };
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::medium(13.0), theme::TEXT);
         theme::focus_ring(ui, &response, rect);
     }
@@ -337,7 +338,7 @@ pub fn checkboxes(ui: &egui::Ui, text: &str, doc: &Doc, galley: &Galley, origin:
         let response = ui
             .interact(rect, ui.scope_id().with(("case", i)), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, "Case à cocher"));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, tr("Checkbox", "Case à cocher")));
         let (glyph, color) = if checked { (icon::CHECKED, theme::INK) } else { (icon::UNCHECKED, theme::TEXT) };
         ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, glyph, theme::icons(21.0), color);
         if response.clicked() {

@@ -2,6 +2,7 @@
 
 use crate::exchange;
 use crate::images::{self, Images};
+use crate::lang::{self, tr, trf};
 use crate::markdown;
 use crate::platform::{self, Clip, Instance, Pick, Platform, Shortcut, Signals};
 use crate::search::{Hits, Index, fold, highlights, split_tags};
@@ -35,15 +36,15 @@ const EDGE: f32 = 5.0;
 const HOTKEYS: [(&str, &str); 5] = [
     ("Ctrl + Alt + K", "ctrl+alt+KeyK"),
     ("Ctrl + Alt + F", "ctrl+alt+KeyF"),
-    ("Ctrl + Maj + Espace", "ctrl+shift+Space"),
-    ("Alt + Espace", "alt+Space"),
+    ("Ctrl + Shift + Space", "ctrl+shift+Space"),
+    ("Alt + Space", "alt+Space"),
     ("F9", "F9"),
 ];
 /// Créer une fiche avec ce qui vient d'être copié.
 const CAPTURE_KEYS: [(&str, &str); 4] = [
     ("Ctrl + Alt + N", "ctrl+alt+KeyN"),
     ("Ctrl + Alt + J", "ctrl+alt+KeyJ"),
-    ("Ctrl + Maj + F9", "ctrl+shift+F9"),
+    ("Ctrl + Shift + F9", "ctrl+shift+F9"),
     ("F8", "F8"),
 ];
 
@@ -137,10 +138,11 @@ impl App {
         let backup_dir = setting("backup_dir").filter(|d| !d.is_empty()).map(PathBuf::from);
         let hide_on_blur = setting("hide_on_blur").as_deref() != Some("0");
         let failed = [(HOTKEYS[hotkey].0, &hotkey_error), (CAPTURE_KEYS[capture_key].0, &capture_error)];
-        let message = failed.into_iter().find_map(|(keys, e)| {
-            Some(format!("Raccourci {keys} : {}. Choisis-en un autre dans les réglages.", e.as_ref()?))
+        let message = failed.into_iter().find_map(|(name, e)| {
+            let keys = lang::keys(name);
+            Some(trf!("Shortcut {keys}: {}. Choose another one in the settings.", "Raccourci {keys} : {}. Choisis-en un autre dans les réglages.", e.as_ref()?))
         });
-        let message = store.purge_images(&notes).err().map(|e| format!("Nettoyage des images : {e}")).or(message);
+        let message = store.purge_images(&notes).err().map(|e| trf!("Could not clean up images: {e}", "Nettoyage des images : {e}")).or(message);
         let visible = !hidden || !platform.can_hide();
         if !visible {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -270,7 +272,7 @@ impl App {
             match news {
                 News::BackupFailed(e) => {
                     self.backed_up = None; // nouvel essai à la prochaine occasion
-                    self.message = Some(format!("Sauvegarde impossible : {e}"));
+                    self.message = Some(trf!("Backup failed: {e}", "Sauvegarde impossible : {e}"));
                 }
                 News::Picked(_, paths) if paths.is_empty() => {}
                 News::Picked(Pick::FilesToImport, files) => self.import(&files),
@@ -294,17 +296,17 @@ impl App {
         let done = match exchange::import(&self.store, self.index.notes(), files) {
             Ok(done) => done,
             Err(e) => {
-                self.message = Some(format!("Import impossible. {e}"));
+                self.message = Some(trf!("Import failed. {e}", "Import impossible. {e}"));
                 return;
             }
         };
         let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
         let mut text = match done.notes.len() {
-            0 => "Aucune nouvelle fiche".to_owned(),
-            n => count(n, "fiche importée", "fiches importées"),
+            0 => tr("No new notes", "Aucune nouvelle fiche").to_owned(),
+            n => count(n, tr("note imported", "fiche importée"), tr("notes imported", "fiches importées")),
         };
         if done.known > 0 {
-            text += &format!(", {}", count(done.known, "déjà présente", "déjà présentes"));
+            text += &format!(", {}", count(done.known, tr("already there", "déjà présente"), tr("already there", "déjà présentes")));
         }
         self.message = Some(text);
         self.images.reload_sizes(&self.store);
@@ -317,11 +319,11 @@ impl App {
     /// Ajoute une image à la fiche ouverte, à l'endroit du curseur.
     fn insert_image(&mut self, ctx: &egui::Context, picture: Option<Picture>) {
         let Some(note) = &mut self.note else { return };
-        let added = picture.ok_or("format non reconnu".to_owned());
+        let added = picture.ok_or(tr("unknown format", "format non reconnu").to_owned());
         let id = match added.and_then(|p| self.images.add(&self.store, &p).map_err(|e| e.to_string())) {
             Ok(id) => id,
             Err(e) => {
-                self.message = Some(format!("Image non ajoutée : {e}"));
+                self.message = Some(trf!("Image not added: {e}", "Image non ajoutée : {e}"));
                 return;
             }
         };
@@ -433,7 +435,7 @@ impl App {
             let days = Days::now();
             let mut groups: Vec<(String, Range<usize>)> = Vec::new();
             for (i, note) in ids.iter().enumerate().filter_map(|(i, &id)| Some((i, self.index.get(id)?))) {
-                let name = if note.pinned { "Épinglées" } else { days.name(note.updated) };
+                let name = if note.pinned { tr("Pinned", "Épinglées") } else { days.name(note.updated) };
                 match groups.last_mut() {
                     Some(last) if last.0 == name => last.1.end = i + 1,
                     _ => groups.push((name.to_owned(), i..i + 1)),
@@ -442,9 +444,9 @@ impl App {
             groups
         } else {
             let name = match ids.len() {
-                _ if self.hits.corrected => format!("Résultats pour « {} »", self.hits.terms.join(" ")),
-                1 => "1 résultat".to_owned(),
-                n => format!("{n} résultats"),
+                _ if self.hits.corrected => trf!("Results for “{}”", "Résultats pour « {} »", self.hits.terms.join(" ")),
+                1 => tr("1 result", "1 résultat").to_owned(),
+                n => trf!("{n} results", "{n} résultats"),
             };
             vec![(name, 0..ids.len())]
         };
@@ -530,7 +532,7 @@ impl App {
             }
             Err(e) => {
                 self.edited = Some(Instant::now()); // nouvel essai plus tard
-                self.message = Some(format!("Enregistrement impossible : {e}"));
+                self.message = Some(trf!("Could not save: {e}", "Enregistrement impossible : {e}"));
             }
         }
     }
@@ -545,7 +547,7 @@ impl App {
         }
         if let Err(e) = self.store.save(note) {
             note.pinned = !note.pinned;
-            self.message = Some(format!("Enregistrement impossible : {e}"));
+            self.message = Some(trf!("Could not save: {e}", "Enregistrement impossible : {e}"));
             return;
         }
         self.index.upsert(note.clone());
@@ -559,7 +561,7 @@ impl App {
         if note.id != 0 {
             let row = self.hits.ids.iter().position(|&id| id == note.id).unwrap_or(0);
             if let Err(e) = self.store.delete(note.id) {
-                self.message = Some(format!("Suppression impossible : {e}"));
+                self.message = Some(trf!("Could not delete: {e}", "Suppression impossible : {e}"));
                 return;
             }
             self.index.remove(note.id);
@@ -585,7 +587,7 @@ impl App {
                 self.scroll_list = true;
             }
             Err(e) => {
-                self.message = Some(format!("Restauration impossible : {e}"));
+                self.message = Some(trf!("Could not restore: {e}", "Restauration impossible : {e}"));
                 self.deleted = Some((note, Instant::now()));
             }
         }
@@ -643,7 +645,7 @@ impl App {
             .id(search_id())
             .font(theme::body(size))
             .text_color(theme::INK)
-            .hint_text(RichText::new("Rechercher ou #tag").font(theme::body(size)).color(theme::TEXT))
+            .hint_text(RichText::new(tr("Search or #tag", "Rechercher ou #tag")).font(theme::body(size)).color(theme::TEXT))
             .frame(egui::Frame::NONE)
             .align(Align2::LEFT_CENTER)
             .min_size(field.size())
@@ -668,9 +670,9 @@ impl App {
     fn list(&mut self, ui: &mut egui::Ui) {
         if self.hits.ids.is_empty() {
             let (title, hint) = if self.index.len() == 0 {
-                ("Aucune fiche", "Ctrl+N pour créer la première.")
+                (tr("No notes", "Aucune fiche"), tr("Press Ctrl+N to create one.", "Ctrl+N pour créer la première."))
             } else {
-                ("Aucun résultat", "Ctrl+N pour en faire une fiche.")
+                (tr("No results", "Aucun résultat"), tr("Ctrl+N to make it a note.", "Ctrl+N pour en faire une fiche."))
             };
             let at = ui.max_rect().min + vec2(12.0, 10.0);
             ui.painter().text(at, Align2::LEFT_TOP, title, theme::bold(14.0), theme::INK);
@@ -800,19 +802,19 @@ impl App {
     fn note_actions(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let Some(note) = &self.note else { return };
         let state = match (self.edited.is_some(), note.id) {
-            (true, _) => "Modification…",
-            (false, 0) => "Brouillon",
-            _ => "Enregistré",
+            (true, _) => tr("Editing…", "Modification…"),
+            (false, 0) => tr("Draft", "Brouillon"),
+            _ => tr("Saved", "Enregistré"),
         };
         let pinned = note.pinned;
         let layout = egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(Align::Center));
         ui.scope_builder(layout, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if theme::icon_button(ui, icon::DELETE, "Supprimer", theme::TEXT, false).clicked() {
+            if theme::icon_button(ui, icon::DELETE, tr("Delete", "Supprimer"), theme::TEXT, false).clicked() {
                 self.delete();
             }
             let (glyph, label) =
-                (icon::PIN, if pinned { "Ne plus épingler" } else { "Épingler en haut de la liste" });
+                (icon::PIN, if pinned { tr("Unpin", "Ne plus épingler") } else { tr("Pin to the top of the list", "Épingler en haut de la liste") });
             if theme::icon_button(ui, glyph, label, theme::TEXT, pinned).clicked() {
                 self.toggle_pin();
             }
@@ -831,13 +833,13 @@ impl App {
             let mut removed = None;
             for (i, tag) in tags.iter().enumerate() {
                 let text = format!("#{tag}");
-                let label = format!("Chercher {text}");
+                let label = trf!("Search {text}", "Chercher {text}");
                 let button = theme::text_button(ui, &text, &label, theme::body(14.0), theme::MUTED);
                 if button.clicked() {
                     wanted = Some(text);
                 }
                 let (rect, cross) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
-                cross.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Retirer #{tag}")));
+                cross.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf!("Remove #{tag}", "Retirer #{tag}")));
                 let near = ui.rect_contains_pointer(button.rect.union(rect));
                 if near || cross.has_focus() {
                     let color = if cross.hovered() || cross.has_focus() { theme::DANGER } else { theme::MUTED };
@@ -845,7 +847,7 @@ impl App {
                     ui.painter().line_segment([c - vec2(3.0, 3.0), c + vec2(3.0, 3.0)], stroke);
                     ui.painter().line_segment([c + vec2(-3.0, 3.0), c + vec2(3.0, -3.0)], stroke);
                 }
-                if cross.on_hover_text("Retirer").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if cross.on_hover_text(tr("Remove", "Retirer")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     removed = Some(i);
                 }
             }
@@ -855,7 +857,7 @@ impl App {
                 changed = true;
             }
             let Some(text) = &mut self.new_tag else {
-                if theme::text_button(ui, "+ tag", "Ajouter une étiquette", theme::body(14.0), theme::MUTED).clicked() {
+                if theme::text_button(ui, "+ tag", tr("Add a tag", "Ajouter une étiquette"), theme::body(14.0), theme::MUTED).clicked() {
                     self.new_tag = Some(String::new());
                     self.focus_tag = true;
                 }
@@ -864,7 +866,7 @@ impl App {
             let field = ui.add(
                 egui::TextEdit::singleline(text)
                     .id_salt("nouveau-tag")
-                    .hint_text(RichText::new("rh, procédure").color(theme::MUTED))
+                    .hint_text(RichText::new(tr("work, how-to", "rh, procédure")).color(theme::MUTED))
                     .frame(egui::Frame::new().fill(theme::SOFT).corner_radius(6))
                     .margin(egui::Margin::symmetric(8, 3))
                     .desired_width(130.0),
@@ -922,7 +924,7 @@ impl App {
 
     fn welcome(&mut self, ui: &mut egui::Ui, column: Rect) {
         if self.index.len() > 0 {
-            let hint = "Choisis une fiche, ou Ctrl+N pour en créer une.";
+            let hint = tr("Choose a note, or press Ctrl+N to create one.", "Choisis une fiche, ou Ctrl+N pour en créer une.");
             let at = column.center() - vec2(0.0, TITLE_BAR / 2.0);
             ui.painter().text(at, Align2::CENTER_CENTER, hint, theme::body(16.0), theme::MUTED);
             return;
@@ -930,12 +932,12 @@ impl App {
         let block = Rect::from_center_size(column.center() - vec2(0.0, TITLE_BAR / 2.0), vec2(380.0, 170.0));
         let layout = egui::UiBuilder::new().max_rect(block).layout(egui::Layout::top_down(Align::Center));
         ui.scope_builder(layout, |ui| {
-            ui.label(RichText::new("Ta première fiche").font(theme::bold(26.0)).color(theme::INK));
+            ui.label(RichText::new(tr("Your first note", "Ta première fiche")).font(theme::bold(26.0)).color(theme::INK));
             ui.add_space(4.0);
-            let text = "Une procédure, un contact, un acronyme : note-le ici, puis retrouve-le en tapant quelques lettres.";
+            let text = tr("A procedure, a contact, an acronym: write it down here, then find it by typing a few letters.", "Une procédure, un contact, un acronyme : note-le ici, puis retrouve-le en tapant quelques lettres.");
             ui.label(RichText::new(text).font(theme::body(16.0)).line_height(Some(26.0)));
             ui.add_space(12.0);
-            if theme::primary_button(ui, "Créer une fiche").clicked() {
+            if theme::primary_button(ui, tr("Create a note", "Créer une fiche")).clicked() {
                 self.new_note("");
             }
         });
@@ -968,7 +970,7 @@ impl App {
             egui::TextEdit::multiline(&mut note.title)
                 .id(id)
                 .lock_focus(true)
-                .hint_text(RichText::new("Titre").font(theme::bold(30.0)).color(theme::MUTED))
+                .hint_text(RichText::new(tr("Title", "Titre")).font(theme::bold(30.0)).color(theme::MUTED))
                 .return_key(None)
                 .desired_rows(1)
                 .margin(egui::Margin::ZERO)
@@ -1012,7 +1014,7 @@ impl App {
         let out = egui::TextEdit::multiline(&mut note.body)
             .id(id)
             .hint_text(
-                RichText::new("Écris ta fiche…   # titre   ``` code ```   - [ ] à faire")
+                RichText::new(tr("Write your note…   # heading   ``` code ```   - [ ] to do", "Écris ta fiche…   # titre   ``` code ```   - [ ] à faire"))
                     .font(theme::body(16.0))
                     .color(theme::MUTED),
             )
@@ -1095,8 +1097,8 @@ impl App {
                             ui.ctx().request_repaint_after(UNDO_DELAY.saturating_sub(at.elapsed()));
                             let title: String = display_title(note).chars().take(48).collect();
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("« {title} » supprimée")).color(theme::PAPER));
-                                if ui.add(button("Annuler")).clicked() {
+                                ui.label(RichText::new(trf!("“{title}” deleted", "« {title} » supprimée")).color(theme::PAPER));
+                                if ui.add(button(tr("Undo", "Annuler"))).clicked() {
                                     self.undo_delete();
                                 }
                             });
@@ -1117,7 +1119,7 @@ impl App {
         ui.painter().rect_filled(sheet, corner, theme::PAPER);
 
         let mut x = all.min.x + 24.0;
-        for (keys, action) in [("Entrée", "ouvrir"), ("Ctrl+Entrée", "copier")] {
+        for (keys, action) in [(tr("Enter", "Entrée"), tr("open", "ouvrir")), (tr("Ctrl+Enter", "Ctrl+Entrée"), tr("copy", "copier"))] {
             let at = pos2(x, all.max.y - 21.0);
             let keys = ui.painter().text(at, Align2::LEFT_CENTER, keys, theme::bold(12.0), theme::TEXT);
             let at = pos2(keys.max.x + 4.0, at.y);
@@ -1159,21 +1161,21 @@ impl App {
         self.search_box(ui, search, 14.0);
         let new = Rect::from_min_size(pos2(inside.max.x - 36.0, inside.min.y), vec2(36.0, 36.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(new), |ui| {
-            if theme::icon_button(ui, icon::ADD, "Nouvelle fiche (Ctrl+N)", theme::INK, false).clicked() {
+            if theme::icon_button(ui, icon::ADD, tr("New note (Ctrl+N)", "Nouvelle fiche (Ctrl+N)"), theme::INK, false).clicked() {
                 self.new_note("");
             }
         });
 
         let settings = Rect::from_min_max(pos2(inside.min.x, inside.max.y - 36.0), inside.max);
         let response = ui.interact(settings, egui::Id::unique("reglages"), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Réglages"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Settings", "Réglages")));
         if response.hovered() {
             ui.painter().rect_filled(settings, 8.0, theme::shade(0.05));
         }
         theme::focus_ring(ui, &response, settings);
         let at = settings.left_center() + vec2(12.0, 0.0);
         ui.painter().text(at, Align2::LEFT_CENTER, icon::TUNE, theme::icons(19.0), theme::TEXT);
-        ui.painter().text(at + vec2(30.0, 0.0), Align2::LEFT_CENTER, "Réglages", theme::body(14.0), theme::TEXT);
+        ui.painter().text(at + vec2(30.0, 0.0), Align2::LEFT_CENTER, tr("Settings", "Réglages"), theme::body(14.0), theme::TEXT);
         if response.clicked() {
             self.settings_open = true;
             self.autostart = platform::autostart();
@@ -1218,64 +1220,64 @@ impl App {
             ui.set_width(392.0);
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Réglages").font(theme::bold(18.0)).color(theme::INK));
+                ui.label(RichText::new(tr("Settings", "Réglages")).font(theme::bold(18.0)).color(theme::INK));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if theme::text_button(ui, "Fermer", "Fermer les réglages", theme::medium(14.0), theme::TEXT).clicked() {
+                    if theme::text_button(ui, tr("Close", "Fermer"), tr("Close settings", "Fermer les réglages"), theme::medium(14.0), theme::TEXT).clicked() {
                         ui.close();
                     }
                 });
             });
             ui.add_space(4.0);
             if let Some(e) = &self.hotkey_error {
-                ui.colored_label(theme::DANGER, format!("Raccourci {} : {e}", HOTKEYS[self.hotkey].0));
+                ui.colored_label(theme::DANGER, trf!("Shortcut {}: {e}", "Raccourci {} : {e}", lang::keys(HOTKEYS[self.hotkey].0)));
             }
             ui.spacing_mut().interact_size.y = 34.0; // centre le texte face au menu
-            if let Some(choice) = key_row(ui, "Ouvrir la barre rapide", &HOTKEYS, self.hotkey) {
+            if let Some(choice) = key_row(ui, tr("Open the quick bar", "Ouvrir la barre rapide"), &HOTKEYS, self.hotkey) {
                 match self.platform.set_hotkey(Shortcut::Quick, HOTKEYS[choice].1) {
                     Ok(()) => {
                         self.hotkey = choice;
                         self.hotkey_error = None;
                         self.save_setting("hotkey", HOTKEYS[choice].1);
                     }
-                    Err(e) => self.message = Some(format!("{} : {e}", HOTKEYS[choice].0)),
+                    Err(e) => self.message = Some(trf!("{}: {e}", "{} : {e}", lang::keys(HOTKEYS[choice].0))),
                 }
             }
-            if let Some(choice) = key_row(ui, "Noter ce que j'ai copié", &CAPTURE_KEYS, self.capture_key) {
+            if let Some(choice) = key_row(ui, tr("Save what I copied", "Noter ce que j'ai copié"), &CAPTURE_KEYS, self.capture_key) {
                 match self.platform.set_hotkey(Shortcut::Capture, CAPTURE_KEYS[choice].1) {
                     Ok(()) => {
                         self.capture_key = choice;
                         self.save_setting("capture_key", CAPTURE_KEYS[choice].1);
                     }
-                    Err(e) => self.message = Some(format!("{} : {e}", CAPTURE_KEYS[choice].0)),
+                    Err(e) => self.message = Some(trf!("{}: {e}", "{} : {e}", lang::keys(CAPTURE_KEYS[choice].0))),
                 }
             }
             self.backup_row(ui);
-            if theme::check_row(ui, &mut self.hide_on_blur, "Fermer la barre si je clique ailleurs").changed() {
+            if theme::check_row(ui, &mut self.hide_on_blur, tr("Close the bar when I click elsewhere", "Fermer la barre si je clique ailleurs")).changed() {
                 self.save_setting("hide_on_blur", if self.hide_on_blur { "1" } else { "0" });
             }
-            if theme::check_row(ui, &mut self.autostart, "Lancer KwikNote avec Windows").changed() {
+            if theme::check_row(ui, &mut self.autostart, tr("Start KwikNote with Windows", "Lancer KwikNote avec Windows")).changed() {
                 if let Err(e) = platform::set_autostart(self.autostart) {
-                    self.message = Some(format!("Démarrage automatique : {e}"));
+                    self.message = Some(trf!("Start with Windows: {e}", "Démarrage automatique : {e}"));
                     self.autostart = platform::autostart();
                 }
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Ouvrir le dossier").on_hover_text(self.store.dir().display().to_string()).clicked() {
+                if ui.button(tr("Open folder", "Ouvrir le dossier")).on_hover_text(self.store.dir().display().to_string()).clicked() {
                     self.open_folder(self.store.dir().to_owned());
                 }
-                if ui.button("Exporter").on_hover_text("Un fichier Markdown par fiche").clicked() {
+                if ui.button(tr("Export", "Exporter")).on_hover_text(tr("One Markdown file per note", "Un fichier Markdown par fiche")).clicked() {
                     self.commit();
                     let dir = self.store.dir().join(format!("export-{}-{}", crate::store::date(now()), now()));
                     match exchange::export(&self.store, self.index.notes(), &dir) {
                         Ok(()) => self.open_folder(dir),
-                        Err(e) => self.message = Some(format!("Export impossible : {e}")),
+                        Err(e) => self.message = Some(trf!("Export failed: {e}", "Export impossible : {e}")),
                     }
                 }
-                if ui.button("Importer").on_hover_text("Une sauvegarde, ou des fichiers Markdown").clicked() {
+                if ui.button(tr("Import", "Importer")).on_hover_text(tr("A backup, or Markdown files", "Une sauvegarde, ou des fichiers Markdown")).clicked() {
                     self.pick = Some(Pick::FilesToImport);
                 }
-                if ui.button("Quitter").clicked() {
+                if ui.button(tr("Quit", "Quitter")).clicked() {
                     self.quit(ctx);
                 }
             });
@@ -1289,15 +1291,15 @@ impl App {
     fn backup_row(&mut self, ui: &mut egui::Ui) {
         let mut removed = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sauvegarder aussi dans").color(theme::INK));
+            ui.label(RichText::new(tr("Also back up to", "Sauvegarder aussi dans")).color(theme::INK));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 let Some(dir) = &self.backup_dir else {
-                    if ui.button("Choisir un dossier").on_hover_text("OneDrive ou clé USB, par exemple").clicked() {
+                    if ui.button(tr("Choose a folder", "Choisir un dossier")).on_hover_text(tr("OneDrive or a USB stick, for example", "OneDrive ou clé USB, par exemple")).clicked() {
                         self.pick = Some(Pick::BackupFolder);
                     }
                     return;
                 };
-                removed = theme::icon_button(ui, icon::DELETE, "Ne plus y sauvegarder", theme::TEXT, false).clicked();
+                removed = theme::icon_button(ui, icon::DELETE, tr("Stop backing up there", "Ne plus y sauvegarder"), theme::TEXT, false).clicked();
                 let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
                 let button = egui::Button::new(name).truncate();
                 if ui.add(button).on_hover_text(dir.display().to_string()).clicked() {
@@ -1312,13 +1314,13 @@ impl App {
 
     fn open_folder(&mut self, dir: PathBuf) {
         if let Err(e) = platform::open_folder(&dir) {
-            self.message = Some(format!("{} : {e}", dir.display()));
+            self.message = Some(trf!("{}: {e}", "{} : {e}", dir.display()));
         }
     }
 
     fn save_setting(&mut self, key: &str, value: &str) {
         if let Err(e) = self.store.set_setting(key, value) {
-            self.message = Some(format!("Réglage non enregistré : {e}"));
+            self.message = Some(trf!("Setting not saved: {e}", "Réglage non enregistré : {e}"));
         }
     }
 }
@@ -1448,10 +1450,10 @@ fn key_row(ui: &mut egui::Ui, label: &str, keys: &[(&str, &str)], current: usize
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             egui::ComboBox::from_id_salt(label)
                 .width(180.0)
-                .selected_text(keys[choice].0)
+                .selected_text(lang::keys(keys[choice].0))
                 .show_ui(ui, |ui| {
                     for (i, (name, _)) in keys.iter().enumerate() {
-                        ui.selectable_value(&mut choice, i, *name);
+                        ui.selectable_value(&mut choice, i, lang::keys(name));
                     }
                 })
                 .response
@@ -1471,7 +1473,7 @@ fn display_title(note: &Note) -> &str {
         .chain(note.body.lines().filter(|l| markdown::image_ids(l).next().is_none()))
         .map(str::trim)
         .find(|l| !l.is_empty())
-        .unwrap_or("Sans titre")
+        .unwrap_or(tr("Untitled", "Sans titre"))
 }
 
 fn has_extension(path: &Path, known: &[&str]) -> bool {
@@ -1550,9 +1552,9 @@ impl Days {
 
     fn name(&self, timestamp: i64) -> &'static str {
         match timestamp {
-            t if t >= self.today => "Aujourd'hui",
-            t if t >= self.yesterday => "Hier",
-            _ => "Plus ancien",
+            t if t >= self.today => tr("Today", "Aujourd'hui"),
+            t if t >= self.yesterday => tr("Yesterday", "Hier"),
+            _ => tr("Older", "Plus ancien"),
         }
     }
 }
@@ -1666,11 +1668,11 @@ fn note_menu(ui: &mut egui::Ui, pinned: bool, quick: bool) -> Option<Action> {
         }
     };
     if quick {
-        item(ui, Action::Open, "Ouvrir", theme::INK);
+        item(ui, Action::Open, tr("Open", "Ouvrir"), theme::INK);
     }
-    item(ui, Action::Pin, if pinned { "Ne plus épingler" } else { "Épingler" }, theme::INK);
-    item(ui, Action::Copy, "Copier le texte", theme::INK);
-    item(ui, Action::Delete, "Supprimer", theme::DANGER);
+    item(ui, Action::Pin, if pinned { tr("Unpin", "Ne plus épingler") } else { tr("Pin", "Épingler") }, theme::INK);
+    item(ui, Action::Copy, tr("Copy text", "Copier le texte"), theme::INK);
+    item(ui, Action::Delete, tr("Delete", "Supprimer"), theme::DANGER);
     chosen
 }
 
@@ -1680,7 +1682,7 @@ fn paint_row(ui: &egui::Ui, rect: Rect, note: &Note, terms: &[String], fade: imp
     let text = snippet(&note.body, terms);
     let text = match text.as_str() {
         "" if markdown::image_ids(&note.body).next().is_some() => "Image",
-        "" => "Fiche vide",
+        "" => tr("Empty note", "Fiche vide"),
         text => text,
     };
     paint_line(ui, line(37.0), rect.width(), text, terms, theme::body(13.0), theme::TEXT, fade(37.0));
@@ -1727,9 +1729,9 @@ mod tests {
     #[test]
     fn days_are_named() {
         let days = Days::now();
-        assert_eq!(days.name(now()), "Aujourd'hui");
-        assert_eq!(days.name(days.today - 1), "Hier");
-        assert_eq!(days.name(days.yesterday - 1), "Plus ancien");
+        assert_eq!(days.name(now()), tr("Today", "Aujourd'hui"));
+        assert_eq!(days.name(days.today - 1), tr("Yesterday", "Hier"));
+        assert_eq!(days.name(days.yesterday - 1), tr("Older", "Plus ancien"));
         assert!((23 * 3600..=25 * 3600).contains(&(days.today - days.yesterday)));
     }
 

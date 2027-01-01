@@ -21,8 +21,8 @@ jobs:
       - run: cargo build --release --locked --target x86_64-pc-windows-gnu
       - run: |
           mkdir paquet
-          cp target/x86_64-pc-windows-gnu/release/kwiknote.exe LICENSE paquet/
-          cp README.md paquet/LISEZMOI.md
+          cp target/x86_64-pc-windows-gnu/release/kwiknote.exe LICENSE README.md paquet/
+          cp README.fr.md paquet/LISEZMOI.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         id: paquet
         with:
@@ -86,6 +86,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: |
-            Télécharger `kwiknote-windows.zip`, l'extraire, puis lancer `kwiknote.exe`.
+            Download `kwiknote-windows.zip`, extract it, then run `kwiknote.exe`.
 
-            [Code signing policy](https://github.com/${{ github.repository }}/blob/main/CODE_SIGNING_POLICY.md) · [Confidentialité](https://github.com/${{ github.repository }}/blob/main/PRIVACY.md)
+            *Télécharger `kwiknote-windows.zip`, l'extraire, puis lancer `kwiknote.exe`.*
+
+            [Code signing policy](https://github.com/${{ github.repository }}/blob/main/CODE_SIGNING_POLICY.md) · [Privacy](https://github.com/${{ github.repository }}/blob/main/PRIVACY.md)
