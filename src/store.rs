@@ -30,6 +30,19 @@ pub struct Picture {
     pub height: u32,
 }
 
+/// Copie cohérente d'une base, sans la modifier ; une copie interrompue ne prend jamais
+/// le nom final.
+pub fn copy(from: &Path, to: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let partial = to.with_extension("tmp");
+    if partial.exists() {
+        std::fs::remove_file(&partial)?;
+    }
+    let db = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
+    std::fs::rename(&partial, to)?;
+    Ok(())
+}
+
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -77,17 +90,6 @@ impl Store {
             db.execute_batch("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
         }
         Ok(Self { db, path: path.to_owned() })
-    }
-
-    /// Copie cohérente de la base ; une copie interrompue ne prend jamais le nom final.
-    pub fn copy_to(&self, target: &Path) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let partial = target.with_extension("tmp");
-        if partial.exists() {
-            std::fs::remove_file(&partial)?;
-        }
-        self.db.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
-        std::fs::rename(&partial, target)?;
-        Ok(())
     }
 
     pub fn path(&self) -> &Path {

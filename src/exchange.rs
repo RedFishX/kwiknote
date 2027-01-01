@@ -2,7 +2,7 @@
 
 use crate::images;
 use crate::markdown;
-use crate::store::{Note, Store, date, now};
+use crate::store::{self, Note, Store, date, now};
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Component, Path, PathBuf};
@@ -25,7 +25,7 @@ fn back_up(db: &Path, dir: &Path, prefix: &str, refresh: bool) -> Outcome<()> {
     if target.exists() && !refresh {
         return Ok(());
     }
-    Store::open(db)?.copy_to(&target)?;
+    store::copy(db, &target)?;
     let kept = if std::fs::metadata(&target)?.len() > LARGE { 3 } else { BACKUPS_KEPT };
     let is_dated = |name: &str| {
         let day = name.strip_prefix(prefix).and_then(|n| n.strip_suffix(".db"));

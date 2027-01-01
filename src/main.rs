@@ -38,9 +38,7 @@ fn prepare_database(dir: &Path, previous: &[PathBuf]) -> Result<PathBuf, String>
     std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
     let path = dir.join("kwiknote.db");
     if let (false, Some(old)) = (path.exists(), previous.iter().find(|p| p.exists())) {
-        store::Store::open(old)
-            .map_err(Into::into)
-            .and_then(|s| s.copy_to(&path))
+        store::copy(old, &path)
             .map_err(|e| format!("Impossible de reprendre les fiches de {} : {e}", old.display()))?;
     }
     Ok(path)
@@ -125,9 +123,15 @@ mod tests {
         let note = |t: &str| Note { title: t.into(), ..Default::default() };
         old.save(&mut note("a")).unwrap();
 
+        // Une base d'avant les images, à ne surtout pas modifier.
+        let file = base.join("Memo/memo.db");
+        rusqlite::Connection::open(&file).unwrap().execute_batch("DROP TABLE images").unwrap();
+        let before = std::fs::read(&file).unwrap();
+
         let (dir, previous) = (base.join("KwikNote"), [base.join("absente.db"), base.join("Memo/memo.db")]);
         let prepare = || prepare_database(&dir, &previous).unwrap();
         assert_eq!(Store::open(&prepare()).unwrap().load().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
         // Les lancements suivants gardent la nouvelle base.
         old.save(&mut note("b")).unwrap();
         Store::open(&prepare()).unwrap().delete(1).unwrap();
