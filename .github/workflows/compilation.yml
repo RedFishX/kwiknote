@@ -14,7 +14,7 @@ jobs:
   windows:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - run: rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-gnu
       - run: cargo test --locked
@@ -23,7 +23,7 @@ jobs:
           mkdir paquet
           cp target/x86_64-pc-windows-gnu/release/kwiknote.exe LICENSE paquet/
           cp README.md paquet/LISEZMOI.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         id: paquet
         with:
           name: kwiknote-windows
@@ -32,7 +32,7 @@ jobs:
       # La demande doit être approuvée à la main sur SignPath dans l'heure.
       - name: Signature
         if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -43,7 +43,7 @@ jobs:
           output-artifact-directory: paquet-signe
       - name: Paquet signé
         if: startsWith(github.ref, 'refs/tags/v') && vars.SIGNPATH_ORGANIZATION_ID != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: kwiknote-windows
           path: paquet-signe/
@@ -53,14 +53,14 @@ jobs:
     needs: windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: kwiknote-windows
           path: paquet
       - run: ./store/paquet.ps1 -Exe paquet/kwiknote.exe
       - run: ./store/essai.ps1 -Msix kwiknote.msix
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: kwiknote-store
           path: kwiknote.msix
@@ -72,7 +72,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: kwiknote-windows
           path: paquet
