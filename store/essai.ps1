@@ -74,7 +74,7 @@ function Etat { (Get-ItemProperty $cle -ErrorAction SilentlyContinue).State }
 [void][Ecran]::SetForegroundWindow((Fenetre).MainWindowHandle)
 $avant = Etat
 Cliquer 50 -28       # Réglages
-Cliquer 185.0 37.0   # Lancer KwikNote avec Windows
+Cliquer 185.0 80.0   # Lancer KwikNote avec Windows
 $apres = Etat
 $zone = New-Object Drawing.Bitmap 1280, 800
 $dessin = [Drawing.Graphics]::FromImage($zone)
@@ -83,7 +83,7 @@ $petite = New-Object Drawing.Bitmap $zone, 800, 500
 $petite.Save("$PWD\essai.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)
 Write-Host "CAPTURE:$([Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\essai.jpg")))"
 Exiger ($apres -eq 2) "le lancement avec Windows s'active (avant : $avant, après : $apres)"
-Cliquer 185.0 37.0
+Cliquer 185.0 80.0
 Exiger ((Etat) -ne 2) "le lancement avec Windows se désactive"
 
 Get-Process kwiknote | Stop-Process -Force

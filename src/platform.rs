@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 #[derive(Default)]
 pub struct Signals {
     toggle_quick: AtomicBool,
+    capture: AtomicBool,
     show_full: AtomicBool,
     quit: AtomicBool,
 }
@@ -15,6 +16,9 @@ pub struct Signals {
 impl Signals {
     pub fn take_toggle_quick(&self) -> bool {
         self.toggle_quick.swap(false, SeqCst)
+    }
+    pub fn take_capture(&self) -> bool {
+        self.capture.swap(false, SeqCst)
     }
     pub fn take_show_full(&self) -> bool {
         self.show_full.swap(false, SeqCst)
@@ -26,13 +30,45 @@ impl Signals {
 
 pub use imp::*;
 
+/// Raccourcis globaux, dans l'ordre de `Platform::current`.
+#[derive(Clone, Copy)]
+pub enum Shortcut {
+    Quick,
+    Capture,
+}
+
+/// Ce que l'on demande à choisir dans la fenêtre de Windows.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pick {
+    BackupFolder,
+    FilesToImport,
+}
+
+pub enum Clip {
+    Text(String),
+    /// Largeur, hauteur et pixels RVBA.
+    Image(u32, u32, Vec<u8>),
+    Empty,
+}
+
+pub fn clipboard() -> Clip {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else { return Clip::Empty };
+    if let Some(text) = clipboard.get_text().ok().filter(|t| !t.trim().is_empty()) {
+        return Clip::Text(text);
+    }
+    match clipboard.get_image() {
+        Ok(image) => Clip::Image(image.width as u32, image.height as u32, image.bytes.into_owned()),
+        Err(_) => Clip::Empty,
+    }
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::Signals;
+    use super::{Pick, Shortcut, Signals};
     use eframe::egui;
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
     use std::path::PathBuf;
-    use std::sync::{Arc, atomic::Ordering::SeqCst};
+    use std::sync::{Arc, atomic::{AtomicU32, Ordering::SeqCst}};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, POINT};
@@ -126,6 +162,23 @@ mod imp {
         std::fs::read(PathBuf::from(windows).join(r"Fonts\segoeui.ttf")).ok()
     }
 
+    /// Ouvre la fenêtre de choix de Windows, sans bloquer l'app. `done` reçoit les chemins choisis.
+    pub fn pick(window: &winit::window::Window, what: Pick, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+        let dialog = rfd::FileDialog::new().set_parent(window);
+        std::thread::spawn(move || {
+            let chosen = match what {
+                Pick::BackupFolder => {
+                    dialog.set_title("Dossier de sauvegarde").pick_folder().map(|p| vec![p])
+                }
+                Pick::FilesToImport => dialog
+                    .set_title("Importer des fiches")
+                    .add_filter("Sauvegardes et textes", &["db", "md", "txt"])
+                    .pick_files(),
+            };
+            done(chosen.unwrap_or_default());
+        });
+    }
+
     /// Coins arrondis de Windows 11 ; sans effet sous Windows 10.
     pub fn round_corners(window: &winit::window::Window) {
         use winit::platform::windows::{CornerPreference, WindowExtWindows};
@@ -196,17 +249,21 @@ mod imp {
 
     pub struct Platform {
         hotkeys: Option<GlobalHotKeyManager>,
-        current: Option<HotKey>,
+        current: [Option<HotKey>; 2],
+        /// Identifiant du raccourci de capture, pour le reconnaître quand il arrive.
+        capture: Arc<AtomicU32>,
         tray: Option<TrayIcon>,
     }
 
     impl Platform {
         /// À appeler sur le fil de l'interface.
         pub fn new(ctx: &egui::Context, instance: Instance, signals: &Arc<Signals>) -> Self {
-            let (c, s) = (ctx.clone(), signals.clone());
+            let capture = Arc::new(AtomicU32::new(0));
+            let (c, s, capture_id) = (ctx.clone(), signals.clone(), capture.clone());
             GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
                 if e.state() == HotKeyState::Pressed {
-                    s.toggle_quick.store(true, SeqCst);
+                    let signal = if e.id() == capture_id.load(SeqCst) { &s.capture } else { &s.toggle_quick };
+                    signal.store(true, SeqCst);
                     c.request_repaint();
                 }
             }));
@@ -254,18 +311,22 @@ mod imp {
             if !from_store() && autostart() {
                 let _ = set_autostart(true);
             }
-            Self { hotkeys: GlobalHotKeyManager::new().ok(), current: None, tray }
+            Self { hotkeys: GlobalHotKeyManager::new().ok(), current: [None; 2], capture, tray }
         }
 
         /// Remplace le raccourci global. En cas d'échec, l'ancien reste actif.
-        pub fn set_hotkey(&mut self, keys: &str) -> Result<(), String> {
+        pub fn set_hotkey(&mut self, shortcut: Shortcut, keys: &str) -> Result<(), String> {
             let manager = self.hotkeys.as_ref().ok_or("raccourcis globaux indisponibles")?;
             let new: HotKey = keys.parse().map_err(|e| format!("{e}"))?;
-            if self.current == Some(new) {
+            let current = &mut self.current[shortcut as usize];
+            if *current == Some(new) {
                 return Ok(());
             }
             manager.register(new).map_err(|_| "déjà utilisé par une autre application".to_owned())?;
-            if let Some(old) = self.current.replace(new) {
+            if let Shortcut::Capture = shortcut {
+                self.capture.store(new.id(), SeqCst);
+            }
+            if let Some(old) = current.replace(new) {
                 let _ = manager.unregister(old);
             }
             Ok(())
@@ -273,14 +334,14 @@ mod imp {
 
         /// Vrai s'il existe un moyen de rappeler la fenêtre une fois masquée.
         pub fn can_hide(&self) -> bool {
-            self.tray.is_some() || self.current.is_some()
+            self.tray.is_some() || self.current[Shortcut::Quick as usize].is_some()
         }
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
-    use super::Signals;
+    use super::{Pick, Shortcut, Signals};
     use eframe::egui;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -303,6 +364,9 @@ mod imp {
     }
     pub fn system_font() -> Option<Vec<u8>> {
         None
+    }
+    pub fn pick(_: &winit::window::Window, _: Pick, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+        done(Vec::new());
     }
     pub fn round_corners(_: &winit::window::Window) {}
     pub fn cursor_position() -> Option<(i32, i32)> {
@@ -327,7 +391,7 @@ mod imp {
         pub fn new(_: &egui::Context, _: Instance, _: &Arc<Signals>) -> Self {
             Self
         }
-        pub fn set_hotkey(&mut self, _: &str) -> Result<(), String> {
+        pub fn set_hotkey(&mut self, _: Shortcut, _: &str) -> Result<(), String> {
             Ok(())
         }
         pub fn can_hide(&self) -> bool {

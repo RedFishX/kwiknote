@@ -9,6 +9,7 @@ use eframe::egui::{
     text::{CCursor, LayoutJob},
     vec2,
 };
+use std::borrow::Cow;
 use std::ops::Range;
 
 /// Durée d'affichage de « Copié », en secondes.
@@ -24,6 +25,8 @@ enum Kind {
     InlineCode,
     /// `- [ ] `, remplacé à l'écran par une case.
     Check,
+    /// `![](img:3)`, remplacé à l'écran par l'image.
+    Image(i64),
 }
 
 #[derive(Debug, Default)]
@@ -33,6 +36,66 @@ pub struct Doc {
     code: Vec<Range<usize>>,
     /// Position du caractère entre crochets, et état.
     checks: Vec<(usize, bool)>,
+    /// Lignes qui sont une image, sans le retour à la ligne, et numéro de l'image.
+    pub images: Vec<(Range<usize>, i64)>,
+}
+
+const IMAGE: &str = "![](img:";
+
+pub fn image_mark(id: i64) -> String {
+    format!("{IMAGE}{id})")
+}
+
+/// Numéro de l'image si la ligne en est une.
+fn image_line(line: &str) -> Option<i64> {
+    line.trim_end().strip_prefix(IMAGE)?.strip_suffix(')')?.parse().ok()
+}
+
+pub fn image_ids(text: &str) -> impl Iterator<Item = i64> {
+    text.lines().filter_map(image_line)
+}
+
+/// Le texte sans les images : pour chercher, résumer et copier.
+pub fn without_images(text: &str) -> Cow<'_, str> {
+    if !text.contains(IMAGE) {
+        return text.into();
+    }
+    text.split_inclusive('\n').filter(|l| image_line(l).is_none()).collect::<String>().into()
+}
+
+/// Remplace chaque image par ce que donne `change`, ou garde la ligne.
+pub fn map_images(text: &str, mut change: impl FnMut(i64) -> Option<String>) -> String {
+    let line = |l: &str| {
+        let new = image_line(l).and_then(&mut change);
+        new.map_or_else(|| l.to_owned(), |n| n + &l[l.trim_end().len()..])
+    };
+    text.split_inclusive('\n').map(line).collect()
+}
+
+/// Garde chaque image seule sur sa ligne quand on écrit juste à côté.
+/// `cursor` est compté en caractères ; renvoie sa nouvelle position.
+pub fn isolate_images(text: &mut String, mut cursor: usize) -> usize {
+    let mut from = 0;
+    while let Some(start) = text[from..].find(IMAGE).map(|i| from + i) {
+        let digits = start + IMAGE.len();
+        let count = text[digits..].bytes().take_while(u8::is_ascii_digit).count();
+        from = digits + count;
+        if count == 0 || !text[from..].starts_with(')') {
+            continue;
+        }
+        from += 1;
+        let before = !text[..start].is_empty() && !text[..start].ends_with('\n');
+        let after = !text[from..].is_empty() && !text[from..].starts_with(['\n', '\r']);
+        // D'abord la fin : elle ne déplace pas le début.
+        for at in [after.then_some(from), before.then_some(start)].into_iter().flatten() {
+            if text[..at].chars().count() < cursor {
+                cursor += 1;
+            }
+            text.insert(at, '\n');
+            from += 1;
+        }
+    }
+    cursor
 }
 
 pub fn parse(text: &str) -> Doc {
@@ -56,6 +119,15 @@ pub fn parse(text: &str) -> Doc {
         }
         if fence.is_some() {
             doc.runs.push((range, Kind::CodeLine));
+            continue;
+        }
+        if let Some(id) = image_line(line) {
+            doc.images.push((range.start..content_end, id));
+            doc.runs.push((range.start..content_end, Kind::Image(id)));
+            // À part : la ligne suivante, si elle est vide, prend la hauteur de ce retour.
+            if content_end < range.end {
+                doc.runs.push((content_end..range.end, Kind::Text));
+            }
             continue;
         }
         let level = line.bytes().take_while(|&b| b == b'#').count();
@@ -117,6 +189,8 @@ fn format(kind: Kind) -> TextFormat {
         },
         // Assez étroit pour laisser juste la place de la case.
         Kind::Check => base(theme::mono(8.0), Color32::TRANSPARENT, 30.0),
+        // Voir `layout` : la hauteur dépend de l'image.
+        Kind::Image(_) => hidden(false),
     }
 }
 
@@ -145,7 +219,15 @@ fn revealed(text: &str, doc: &Doc, cursor: Option<usize>) -> Range<usize> {
 }
 
 /// `cursor` : position du curseur pendant la saisie, en octets.
-pub fn layout(text: &str, doc: &Doc, marks: &[Range<usize>], width: f32, cursor: Option<usize>) -> LayoutJob {
+/// `image_height` : hauteur à réserver à chaque image.
+pub fn layout(
+    text: &str,
+    doc: &Doc,
+    marks: &[Range<usize>],
+    width: f32,
+    cursor: Option<usize>,
+    image_height: impl Fn(i64) -> f32,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     if text.is_empty() {
@@ -154,8 +236,10 @@ pub fn layout(text: &str, doc: &Doc, marks: &[Range<usize>], width: f32, cursor:
     let shown = revealed(text, doc, cursor);
     let mut next_mark = 0;
     for (run, kind) in &doc.runs {
-        let hide = *kind == Kind::Marker && !(shown.contains(&run.start));
-        let plain = if hide { hidden(in_code(doc, run.start)) } else { format(*kind) };
+        let image = if let Kind::Image(id) = kind { Some(image_height(*id)) } else { None };
+        let hide = image.is_some() || *kind == Kind::Marker && !shown.contains(&run.start);
+        let mut plain = if hide { hidden(in_code(doc, run.start)) } else { format(*kind) };
+        plain.line_height = image.or(plain.line_height);
         let mut indent = if in_code(doc, run.start) { 16.0 } else { 0.0 };
         let mut at = run.start;
         while at < run.end {
@@ -183,7 +267,7 @@ fn in_code(doc: &Doc, at: usize) -> bool {
     doc.code.iter().any(|c| c.contains(&at))
 }
 
-fn position(text: &str, byte: usize, galley: &Galley, origin: Pos2) -> Rect {
+pub fn position(text: &str, byte: usize, galley: &Galley, origin: Pos2) -> Rect {
     galley.pos_from_cursor(CCursor::new(text[..byte].chars().count())).translate(origin.to_vec2())
 }
 
@@ -286,6 +370,7 @@ mod tests {
             "``` ```\r\n``",
             "- [ ]",
             "- [é] a",
+            "a\n![](img:3)\r\n![](img:x)\n![](img:4)",
         ] {
             let doc = parse(text);
             let mut at = 0;
@@ -296,8 +381,8 @@ mod tests {
             assert_eq!(at, text.len(), "{text:?}");
             // Le texte mis en page reste identique au texte saisi.
             let whole = 0..text.len();
-            assert_eq!(layout(text, &doc, &[], 100.0, None).text, text);
-            assert_eq!(layout(text, &doc, &[whole], 100.0, Some(0)).text, text);
+            assert_eq!(layout(text, &doc, &[], 100.0, None, |_| 9.0).text, text);
+            assert_eq!(layout(text, &doc, &[whole], 100.0, Some(0), |_| 9.0).text, text);
         }
     }
 
@@ -327,7 +412,7 @@ mod tests {
     #[test]
     fn marks_split_runs() {
         let text = "ab `cd` ef";
-        let job = layout(text, &parse(text), &[1..5, 8..10], 100.0, Some(0));
+        let job = layout(text, &parse(text), &[1..5, 8..10], 100.0, Some(0), |_| 9.0);
         let marked: String =
             job.sections.iter().filter(|s| s.format.background == theme::MARK).map(|s| &text[s.byte_range.start.0..s.byte_range.end.0]).collect();
         assert_eq!(marked, "b `cef");
@@ -337,7 +422,7 @@ mod tests {
     fn markers_show_only_around_the_cursor() {
         let text = "## A\n`b`\n```\nc\n```\nd";
         let seen = |cursor| -> String {
-            let job = layout(text, &parse(text), &[], 100.0, cursor);
+            let job = layout(text, &parse(text), &[], 100.0, cursor, |_| 9.0);
             let shown = job.sections.iter().filter(|s| s.format.color != Color32::TRANSPARENT);
             shown.map(|s| &text[s.byte_range.start.0..s.byte_range.end.0]).collect()
         };
@@ -346,6 +431,31 @@ mod tests {
         assert_eq!(seen(Some(6)), "A\n`b`\nc\nd");
         assert_eq!(seen(Some(13)), "A\nb\n```\nc\n```\nd");
         assert_eq!(seen(Some(text.len())), "A\nb\nc\nd");
+    }
+
+    #[test]
+    fn images_stay_alone_on_their_line() {
+        let isolated = |text: &str, cursor| {
+            let mut text = text.to_owned();
+            let cursor = isolate_images(&mut text, cursor);
+            (text, cursor)
+        };
+        // Écrit après l'image, puis avant : le curseur suit la lettre tapée.
+        assert_eq!(isolated("é\n![](img:1)b", 13), ("é\n![](img:1)\nb".into(), 14));
+        assert_eq!(isolated("é![](img:1)", 1), ("é\n![](img:1)".into(), 1));
+        assert_eq!(isolated("![](img:1)![](img:2)", 0), ("![](img:1)\n![](img:2)".into(), 0));
+        for text in ["![](img:1)\r\na", "![](img:)x", "![](img:1", "a"] {
+            assert_eq!(isolated(text, 1), (text.to_owned(), 1));
+        }
+    }
+
+    #[test]
+    fn images_are_listed_and_replaced() {
+        let text = "a\n![](img:3)\r\nb ![](img:4)\n![](img:5)";
+        assert_eq!(image_ids(text).collect::<Vec<_>>(), [3, 5]);
+        assert_eq!(without_images(text), "a\nb ![](img:4)\n");
+        let new = map_images(text, |id| (id == 3).then(|| image_mark(9)));
+        assert_eq!(new, "a\n![](img:9)\r\nb ![](img:4)\n![](img:5)");
     }
 
     #[test]

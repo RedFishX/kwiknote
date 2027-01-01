@@ -100,7 +100,7 @@ impl Entry {
         Self {
             title: fold(note.title.trim()),
             tags: split_tags(&note.tags).map(fold).collect(),
-            body: fold(&note.body),
+            body: fold(&crate::markdown::without_images(&note.body)),
             note,
         }
     }

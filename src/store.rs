@@ -1,10 +1,8 @@
-//! Stockage local : un fichier SQLite, avec une sauvegarde par jour.
+//! Stockage local : un fichier SQLite qui contient les fiches, leurs images et les réglages.
 
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-const BACKUPS_KEPT: usize = 7;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
@@ -22,6 +20,14 @@ impl Note {
     pub fn is_blank(&self) -> bool {
         [&self.title, &self.tags, &self.body].iter().all(|s| s.trim().is_empty())
     }
+}
+
+/// Image telle qu'enregistrée : un fichier PNG ou JPEG, et ses dimensions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub fn now() -> i64 {
@@ -44,7 +50,7 @@ pub fn date(timestamp: i64) -> String {
 
 pub struct Store {
     db: Connection,
-    dir: PathBuf,
+    path: PathBuf,
 }
 
 impl Store {
@@ -56,7 +62,10 @@ impl Store {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL, tags TEXT NOT NULL, body TEXT NOT NULL,
                 created INTEGER NOT NULL, updated INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                data BLOB NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL);",
         )?;
         // Bases créées avant l'épinglage.
         let has_pin: bool = db.query_row(
@@ -67,7 +76,7 @@ impl Store {
         if !has_pin {
             db.execute_batch("ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
         }
-        Ok(Self { db, dir: path.parent().unwrap_or(Path::new(".")).to_owned() })
+        Ok(Self { db, path: path.to_owned() })
     }
 
     /// Copie cohérente de la base ; une copie interrompue ne prend jamais le nom final.
@@ -81,8 +90,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn dir(&self) -> &Path {
-        &self.dir
+        self.path.parent().unwrap_or(Path::new("."))
     }
 
     pub fn load(&self) -> Result<Vec<Note>> {
@@ -128,50 +141,61 @@ impl Store {
         self.db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", [key, value]).map(drop)
     }
 
-    /// Une copie complète de la base par jour, les plus anciennes sont effacées.
-    pub fn daily_backup(&self) -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let dir = self.dir.join("sauvegardes");
-        std::fs::create_dir_all(&dir)?;
-        let target = dir.join(format!("kwiknote-{}.db", date(now())));
-        if target.exists() {
-            return Ok(());
+    /// Ajoute une image, ou retrouve la même si elle existe déjà.
+    pub fn add_image(&self, image: &Picture) -> Result<i64> {
+        let size = image.data.len() as i64;
+        let known = "SELECT id FROM images WHERE length(data) = ?1 AND data = ?2";
+        if let Some(id) = self.db.query_row(known, params![size, image.data], |r| r.get(0)).optional()? {
+            return Ok(id);
         }
-        self.copy_to(&target)?;
+        let add = "INSERT INTO images (data, width, height) VALUES (?1, ?2, ?3)";
+        self.db.execute(add, params![image.data, image.width, image.height])?;
+        Ok(self.db.last_insert_rowid())
+    }
 
-        let mut old: Vec<PathBuf> = std::fs::read_dir(&dir)?
-            .filter_map(|e| Some(e.ok()?.path()))
-            .filter(|p| {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                name.starts_with("kwiknote-") && name.ends_with(".db")
-            })
-            .collect();
-        old.sort();
-        for path in old.iter().rev().skip(BACKUPS_KEPT) {
-            std::fs::remove_file(path)?;
+    pub fn image(&self, id: i64) -> Result<Option<Picture>> {
+        let get = "SELECT data, width, height FROM images WHERE id = ?1";
+        self.db
+            .query_row(get, [id], |r| Ok(Picture { data: r.get(0)?, width: r.get(1)?, height: r.get(2)? }))
+            .optional()
+    }
+
+    /// Dimensions de toutes les images, sans les charger.
+    pub fn image_sizes(&self) -> Result<Vec<(i64, (u32, u32))>> {
+        self.db
+            .prepare("SELECT id, width, height FROM images")?
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect()
+    }
+
+    /// Efface les images qu'aucune fiche n'utilise plus. À faire au démarrage seulement :
+    /// ensuite, « Annuler » peut encore ramener une fiche supprimée.
+    pub fn purge_images(&self, notes: &[Note]) -> Result<()> {
+        let used: std::collections::HashSet<i64> =
+            notes.iter().flat_map(|n| crate::markdown::image_ids(&n.body)).collect();
+        for (id, _) in self.image_sizes()? {
+            if !used.contains(&id) {
+                self.db.execute("DELETE FROM images WHERE id = ?1", [id])?;
+            }
         }
         Ok(())
     }
-}
 
-/// Écrit chaque fiche dans un fichier Markdown.
-pub fn export_markdown<'a>(notes: impl Iterator<Item = &'a Note>, dir: &Path) -> std::io::Result<usize> {
-    std::fs::create_dir_all(dir)?;
-    let mut count = 0;
-    for n in notes {
-        let safe: String = n
-            .title
-            .trim()
-            .chars()
-            .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '-' } else { c })
-            .take(80)
-            .collect();
-        // L'id garantit un nom unique et évite les noms réservés (CON, NUL…).
-        let path = dir.join(format!("{:04} {}.md", n.id, safe.trim_end_matches(['.', ' '])));
-        let tags: Vec<String> = crate::search::split_tags(&n.tags).map(|t| format!("#{t}")).collect();
-        std::fs::write(path, format!("# {}\n\n{}\n\n{}\n", n.title.trim(), tags.join(" "), n.body))?;
-        count += 1;
+    /// Tout ou rien, et bien plus rapide pour de nombreuses écritures.
+    pub fn transaction<T, E: From<rusqlite::Error>>(
+        &self,
+        work: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let transaction = self.db.unchecked_transaction()?;
+        let done = work()?;
+        transaction.commit()?;
+        Ok(done)
     }
-    Ok(count)
+
+    /// Augmente à chaque écriture.
+    pub fn changes(&self) -> u64 {
+        self.db.total_changes()
+    }
 }
 
 #[cfg(test)]
@@ -207,23 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn backup_is_readable_and_rotates() {
-        let dir = temp("bk");
-        let s = Store::open(&dir.join("kwiknote.db")).unwrap();
-        s.save(&mut Note { title: "x".into(), ..Default::default() }).unwrap();
-        let b = dir.join("sauvegardes");
-        std::fs::create_dir_all(&b).unwrap();
-        for d in 1..=9 {
-            std::fs::write(b.join(format!("kwiknote-2020-01-0{d}.db")), "").unwrap();
-        }
-        s.daily_backup().unwrap();
-        s.daily_backup().unwrap();
-        assert_eq!(std::fs::read_dir(&b).unwrap().count(), BACKUPS_KEPT);
-        let copy = Store::open(&b.join(format!("kwiknote-{}.db", date(now())))).unwrap();
-        assert_eq!(copy.load().unwrap().len(), 1);
-    }
-
-    #[test]
     fn opens_databases_created_before_pinning() {
         let path = temp("old").join("kwiknote.db");
         Connection::open(&path)
@@ -248,11 +255,15 @@ mod tests {
     }
 
     #[test]
-    fn export_uses_safe_names() {
-        let dir = temp("ex");
-        let n = Note { id: 3, title: "a/b: c?".into(), tags: "x, y".into(), body: "corps".into(), ..Default::default() };
-        assert_eq!(export_markdown([&n].into_iter(), &dir).unwrap(), 1);
-        let text = std::fs::read_to_string(dir.join("0003 a-b- c-.md")).unwrap();
-        assert_eq!(text, "# a/b: c?\n\n#x #y\n\ncorps\n");
+    fn images_are_shared_and_purged() {
+        let s = Store::open(&temp("img").join("kwiknote.db")).unwrap();
+        let picture = |n: u8| Picture { data: vec![n; 3], width: 4, height: 5 };
+        let (a, b) = (s.add_image(&picture(1)).unwrap(), s.add_image(&picture(2)).unwrap());
+        assert_eq!(s.add_image(&picture(1)).unwrap(), a);
+        assert_eq!(s.image(b).unwrap(), Some(picture(2)));
+        s.purge_images(&[Note { body: format!("x\n![](img:{b})\n"), ..Default::default() }]).unwrap();
+        assert_eq!(s.image_sizes().unwrap(), [(b, (4, 5))]);
+        // Un numéro effacé ne sert jamais à une autre image.
+        assert!(s.add_image(&picture(3)).unwrap() > b);
     }
 }

@@ -1,9 +1,11 @@
 //! Interface : une seule fenêtre, en barre rapide ou en mode complet.
 
-use crate::platform::{self, Instance, Platform, Signals};
+use crate::exchange;
+use crate::images::{self, Images};
 use crate::markdown;
+use crate::platform::{self, Clip, Instance, Pick, Platform, Shortcut, Signals};
 use crate::search::{Hits, Index, fold, highlights, split_tags};
-use crate::store::{Note, Store, export_markdown, now};
+use crate::store::{Note, Picture, Store, now};
 use crate::glass::Glass;
 use crate::theme::{self, Caption, icon};
 use eframe::egui::{
@@ -11,7 +13,9 @@ use eframe::egui::{
     pos2, scroll_area::ScrollBarVisibility, text::LayoutJob, vec2,
 };
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::window::Window;
@@ -35,6 +39,19 @@ const HOTKEYS: [(&str, &str); 5] = [
     ("Alt + Espace", "alt+Space"),
     ("F9", "F9"),
 ];
+/// Créer une fiche avec ce qui vient d'être copié.
+const CAPTURE_KEYS: [(&str, &str); 4] = [
+    ("Ctrl + Alt + N", "ctrl+alt+KeyN"),
+    ("Ctrl + Alt + J", "ctrl+alt+KeyJ"),
+    ("Ctrl + Maj + F9", "ctrl+shift+F9"),
+    ("F8", "F8"),
+];
+
+/// Nouvelles des fils en arrière-plan.
+enum News {
+    Picked(Pick, Vec<PathBuf>),
+    BackupFailed(String),
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -50,6 +67,8 @@ pub struct App {
     /// Demande du menu : passer à la fenêtre complète.
     open_full: bool,
     signals: Arc<Signals>,
+    images: Images,
+    news: (Sender<News>, Receiver<News>),
 
     mode: Mode,
     /// Mode à l'écran, et image pendant laquelle la fenêtre a encore l'ancienne taille.
@@ -74,7 +93,8 @@ pub struct App {
     editor: u64,
     edited: Option<Instant>,
     deleted: Option<(Note, Instant)>,
-    error: Option<String>,
+    /// Erreur ou résultat, affiché en bas de la fenêtre.
+    message: Option<String>,
 
     focus_search: bool,
     focus_title: bool,
@@ -87,8 +107,14 @@ pub struct App {
     settings_open: bool,
     hotkey: usize,
     hotkey_error: Option<String>,
+    capture_key: usize,
     hide_on_blur: bool,
     autostart: bool,
+    /// Dossier de sauvegarde choisi, et état de la base à la dernière copie.
+    backup_dir: Option<PathBuf>,
+    backed_up: Option<u64>,
+    /// Fenêtre de choix à ouvrir.
+    pick: Option<Pick>,
 }
 
 impl App {
@@ -104,18 +130,25 @@ impl App {
         let mut platform = Platform::new(ctx, instance, &signals);
         let setting = |key| store.setting(key).ok().flatten();
         let hotkey = setting("hotkey").and_then(|k| HOTKEYS.iter().position(|h| h.1 == k)).unwrap_or(0);
-        let hotkey_error = platform.set_hotkey(HOTKEYS[hotkey].1).err();
+        let hotkey_error = platform.set_hotkey(Shortcut::Quick, HOTKEYS[hotkey].1).err();
+        let capture_key =
+            setting("capture_key").and_then(|k| CAPTURE_KEYS.iter().position(|h| h.1 == k)).unwrap_or(0);
+        let capture_error = platform.set_hotkey(Shortcut::Capture, CAPTURE_KEYS[capture_key].1).err();
+        let backup_dir = setting("backup_dir").filter(|d| !d.is_empty()).map(PathBuf::from);
         let hide_on_blur = setting("hide_on_blur").as_deref() != Some("0");
-        let error = store.daily_backup().err().map(|e| format!("Sauvegarde du jour impossible : {e}")).or_else(|| {
-            let e = hotkey_error.as_ref()?;
-            Some(format!("Raccourci {} : {e}. Choisis-en un autre dans les réglages.", HOTKEYS[hotkey].0))
+        let failed = [(HOTKEYS[hotkey].0, &hotkey_error), (CAPTURE_KEYS[capture_key].0, &capture_error)];
+        let message = failed.into_iter().find_map(|(keys, e)| {
+            Some(format!("Raccourci {keys} : {}. Choisis-en un autre dans les réglages.", e.as_ref()?))
         });
+        let message = store.purge_images(&notes).err().map(|e| format!("Nettoyage des images : {e}")).or(message);
         let visible = !hidden || !platform.can_hide();
         if !visible {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         let mut app = Self {
             index: Index::new(notes),
+            images: Images::new(&store),
+            news: channel(),
             store,
             platform,
             glass: Glass::new(ctx),
@@ -138,7 +171,7 @@ impl App {
             editor: 0,
             edited: None,
             deleted: None,
-            error,
+            message,
             focus_search: true,
             focus_title: false,
             scroll_list: false,
@@ -146,11 +179,16 @@ impl App {
             settings_open: false,
             hotkey,
             hotkey_error,
+            capture_key,
             hide_on_blur,
             autostart: false,
+            backup_dir,
+            backed_up: None,
+            pick: None,
         };
         app.search();
         app.select_row(0);
+        app.back_up(ctx);
         app
     }
 
@@ -190,6 +228,7 @@ impl App {
     fn hide(&mut self, ctx: &egui::Context) {
         self.commit();
         if self.platform.can_hide() {
+            self.back_up(ctx);
             self.visible = false;
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
@@ -205,7 +244,168 @@ impl App {
         self.quitting
     }
 
+    // ---- Sauvegarde et import ----
+
+    /// Sauvegardes en arrière-plan : une par jour à côté de la base, et une copie à jour
+    /// dans le dossier choisi si quelque chose a changé.
+    fn back_up(&mut self, ctx: &egui::Context) {
+        let changes = self.store.changes();
+        if self.backed_up.replace(changes) == Some(changes) {
+            return;
+        }
+        let (db, chosen) = (self.store.path().to_owned(), self.backup_dir.clone());
+        let (news, ctx) = (self.news.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let daily = exchange::daily_backup(&db);
+            let copy = chosen.map_or(Ok(()), |dir| exchange::back_up_to(&db, &dir));
+            if let Err(e) = daily.and(copy) {
+                let _ = news.send(News::BackupFailed(e.to_string()));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn receive_news(&mut self, ctx: &egui::Context) {
+        while let Ok(news) = self.news.1.try_recv() {
+            match news {
+                News::BackupFailed(e) => {
+                    self.backed_up = None; // nouvel essai à la prochaine occasion
+                    self.message = Some(format!("Sauvegarde impossible : {e}"));
+                }
+                News::Picked(_, paths) if paths.is_empty() => {}
+                News::Picked(Pick::FilesToImport, files) => self.import(&files),
+                News::Picked(Pick::BackupFolder, mut paths) => {
+                    self.set_backup_dir(paths.pop());
+                    self.back_up(ctx);
+                }
+            }
+        }
+    }
+
+    fn set_backup_dir(&mut self, dir: Option<PathBuf>) {
+        let text = dir.as_ref().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+        self.save_setting("backup_dir", &text);
+        self.backup_dir = dir;
+        self.backed_up = None;
+    }
+
+    fn import(&mut self, files: &[PathBuf]) {
+        self.commit();
+        let done = match exchange::import(&self.store, self.index.notes(), files) {
+            Ok(done) => done,
+            Err(e) => {
+                self.message = Some(format!("Import impossible. {e}"));
+                return;
+            }
+        };
+        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let mut text = match done.notes.len() {
+            0 => "Aucune nouvelle fiche".to_owned(),
+            n => count(n, "fiche importée", "fiches importées"),
+        };
+        if done.known > 0 {
+            text += &format!(", {}", count(done.known, "déjà présente", "déjà présentes"));
+        }
+        self.message = Some(text);
+        self.images.reload_sizes(&self.store);
+        done.notes.into_iter().for_each(|n| self.index.upsert(n));
+        self.search();
+    }
+
+    // ---- Images et capture ----
+
+    /// Ajoute une image à la fiche ouverte, à l'endroit du curseur.
+    fn insert_image(&mut self, ctx: &egui::Context, picture: Option<Picture>) {
+        let Some(note) = &mut self.note else { return };
+        let added = picture.ok_or("format non reconnu".to_owned());
+        let id = match added.and_then(|p| self.images.add(&self.store, &p).map_err(|e| e.to_string())) {
+            Ok(id) => id,
+            Err(e) => {
+                self.message = Some(format!("Image non ajoutée : {e}"));
+                return;
+            }
+        };
+        let state = egui::TextEdit::load_state(ctx, body_id(self.editor));
+        let total = note.body.chars().count();
+        let at = state.as_ref().and_then(|s| s.cursor.char_range()).map_or(total, |r| r.primary.index.into());
+        let byte = note.body.char_indices().nth(at).map_or(note.body.len(), |(i, _)| i);
+        let before = if byte == 0 || note.body[..byte].ends_with('\n') { "" } else { "\n" };
+        let text = format!("{before}{}\n", markdown::image_mark(id));
+        note.body.insert_str(byte, &text);
+        self.edited = Some(Instant::now());
+        set_cursor(ctx, self.editor, at.min(total) + text.chars().count());
+    }
+
+    /// Nouvelle fiche avec ce qui vient d'être copié dans une autre application.
+    fn capture(&mut self, ctx: &egui::Context, window: Option<&Window>) {
+        let clip = platform::clipboard();
+        self.show(ctx, window, Mode::Full);
+        self.settings_open = false;
+        self.images.zoomed = None;
+        self.focus_search = false;
+        let text = match &clip {
+            Clip::Text(text) => text.replace("\r\n", "\n").trim_matches('\n').trim_end().to_owned(),
+            _ => String::new(),
+        };
+        // Raccourci pressé deux fois : ne pas créer deux fois la même fiche.
+        let same = |n: &Note| !text.is_empty() && n.title.is_empty() && n.body == text;
+        if self.note.as_ref().is_some_and(same) {
+            self.focus_title = true;
+            return;
+        }
+        self.commit();
+        if self.edited.is_some() {
+            return;
+        }
+        self.query.clear();
+        self.new_note("");
+        if let Some(note) = self.note.as_mut().filter(|_| !text.is_empty()) {
+            note.body = text;
+            self.edited = Some(Instant::now());
+        }
+        if let Clip::Image(width, height, pixels) = clip {
+            self.insert_image(ctx, images::encode(width, height, pixels));
+        }
+    }
+
+    /// Images collées, et fichiers déposés sur la fenêtre.
+    fn pasted_and_dropped(&mut self, ctx: &egui::Context) {
+        if self.mode != Mode::Full || self.settings_open {
+            return;
+        }
+        let mut pasted = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::PasteImage(image) => {
+                    pasted.push(image.clone());
+                    false
+                }
+                _ => true,
+            });
+        });
+        for image in pasted {
+            let [width, height] = image.resolution();
+            let pixels = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+            self.insert_image(ctx, images::encode(width as u32, height as u32, pixels));
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        let (notes, pictures): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| has_extension(p, &["db", "md", "txt"]));
+        if !notes.is_empty() {
+            self.import(&notes);
+        }
+        for file in pictures {
+            if self.note.is_none() {
+                self.new_note("");
+            }
+            let picture = std::fs::read(&file).ok().and_then(|data| images::read(&data));
+            self.insert_image(ctx, picture);
+        }
+    }
+
     fn handle_signals(&mut self, ctx: &egui::Context, window: Option<&Window>) {
+        if self.signals.take_capture() {
+            self.capture(ctx, window);
+        }
         if self.signals.take_quit() && !self.quit(ctx) {
             self.show(ctx, window, Mode::Full);
         }
@@ -324,13 +524,13 @@ impl App {
             Ok(()) => {
                 self.index.upsert(note.clone());
                 self.edited = None;
-                self.error = None;
+                self.message = None;
                 self.scroll_list = true; // la fiche passe dans « Aujourd'hui »
                 self.search();
             }
             Err(e) => {
                 self.edited = Some(Instant::now()); // nouvel essai plus tard
-                self.error = Some(format!("Enregistrement impossible : {e}"));
+                self.message = Some(format!("Enregistrement impossible : {e}"));
             }
         }
     }
@@ -345,7 +545,7 @@ impl App {
         }
         if let Err(e) = self.store.save(note) {
             note.pinned = !note.pinned;
-            self.error = Some(format!("Enregistrement impossible : {e}"));
+            self.message = Some(format!("Enregistrement impossible : {e}"));
             return;
         }
         self.index.upsert(note.clone());
@@ -359,7 +559,7 @@ impl App {
         if note.id != 0 {
             let row = self.hits.ids.iter().position(|&id| id == note.id).unwrap_or(0);
             if let Err(e) = self.store.delete(note.id) {
-                self.error = Some(format!("Suppression impossible : {e}"));
+                self.message = Some(format!("Suppression impossible : {e}"));
                 return;
             }
             self.index.remove(note.id);
@@ -385,7 +585,7 @@ impl App {
                 self.scroll_list = true;
             }
             Err(e) => {
-                self.error = Some(format!("Restauration impossible : {e}"));
+                self.message = Some(format!("Restauration impossible : {e}"));
                 self.deleted = Some((note, Instant::now()));
             }
         }
@@ -395,6 +595,9 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context, window: Option<&Window>) {
         let pressed = |m, k| ctx.input_mut(|i| i.consume_key(m, k));
+        if self.images.zoomed.is_some() && pressed(Modifiers::NONE, Key::Escape) {
+            self.images.zoomed = None;
+        }
         if pressed(Modifiers::COMMAND, Key::N) {
             let title = if self.hits.ids.is_empty() { self.query.clone() } else { String::new() };
             if self.mode == Mode::Quick {
@@ -412,7 +615,7 @@ impl App {
             }
             if pressed(Modifiers::COMMAND, Key::Enter) {
                 if let Some(note) = &self.note {
-                    ctx.copy_text(note.body.clone());
+                    ctx.copy_text(markdown::without_images(&note.body).into_owned());
                     self.hide(ctx);
                 }
             } else if pressed(Modifiers::NONE, Key::Enter) && self.note.is_some() {
@@ -551,7 +754,7 @@ impl App {
         let Some(note) = self.note.as_ref().filter(|n| n.id == id) else { return };
         match action {
             Action::Open => self.open_full = true,
-            Action::Copy => ctx.copy_text(note.body.clone()),
+            Action::Copy => ctx.copy_text(markdown::without_images(&note.body).into_owned()),
             Action::Pin => self.toggle_pin(),
             Action::Delete => self.delete(),
         }
@@ -574,12 +777,15 @@ impl App {
             ui.add_space(8.0);
             let doc = markdown::parse(&note.body);
             let width = ui.available_width();
-            let job = markdown::layout(&note.body, &doc, &highlights(&note.body, &self.hits.terms), width, None);
+            let scale = ui.ctx().pixels_per_point();
+            let height = |id| self.images.line_height(id, width, scale);
+            let job = markdown::layout(&note.body, &doc, &highlights(&note.body, &self.hits.terms), width, None, height);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let under = ui.painter().add(egui::Shape::Noop);
             let origin = ui.add(egui::Label::new(galley.clone()).selectable(true)).rect.min;
             ui.painter().set(under, markdown::code_boxes(&note.body, &doc, &galley, origin, width));
             markdown::checkboxes(ui, &note.body, &doc, &galley, origin);
+            self.images.paint(ui, &self.store, &note.body, &doc, &galley, origin, width, false);
             markdown::copy_buttons(ui, &note.body, &doc, &galley, origin, width);
             if scroll {
                 scroll_to_match(ui, &note.body, &self.hits.terms, &galley, origin);
@@ -790,11 +996,15 @@ impl App {
             let state = egui::TextEdit::load_state(ui.ctx(), id).filter(|_| focused)?;
             Some(state.cursor.char_range()?.primary.index)
         };
+        let mut changed = focused_image_edit(ui, id, self.editor, &mut note.body);
         let before = cursor(ui);
+        let scale = ui.ctx().pixels_per_point();
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
             let text = text.as_str();
             let byte = before.map(|c| text.char_indices().nth(c.into()).map_or(text.len(), |(i, _)| i));
-            let job = markdown::layout(text, &markdown::parse(text), &highlights(text, terms), wrap, byte);
+            let job = markdown::layout(text, &markdown::parse(text), &highlights(text, terms), wrap, byte, |id| {
+                self.images.line_height(id, width, scale)
+            });
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let under = ui.painter().add(egui::Shape::Noop);
@@ -812,7 +1022,18 @@ impl App {
             .min_size(vec2(width, height))
             .layouter(&mut layouter)
             .show(ui);
-        let mut changed = out.response.changed();
+        changed |= out.response.changed();
+        if let Some(at) = cursor(ui) {
+            let (at, from) = (at.into(), before.map_or(0, Into::into));
+            let mut moved = at;
+            if out.response.changed() {
+                moved = markdown::isolate_images(&mut note.body, at);
+            }
+            moved = outside_image(&note.body, moved, from);
+            if moved != at {
+                set_cursor(ui.ctx(), self.editor, moved);
+            }
+        }
         if cursor(ui) != before {
             ui.ctx().request_repaint(); // montrer les symboles de la nouvelle ligne
         }
@@ -824,6 +1045,12 @@ impl App {
             markdown::copy_buttons(ui, &note.body, &doc, &out.galley, out.galley_pos, width);
             if let Some((at, checked)) = markdown::checkboxes(ui, &note.body, &doc, &out.galley, out.galley_pos) {
                 markdown::toggle(&mut note.body, at, checked);
+                changed = true;
+            }
+            let (body, galley) = (&note.body, &out.galley);
+            let removed = self.images.paint(ui, &self.store, body, &doc, galley, out.galley_pos, width, true);
+            if let Some(line) = removed {
+                remove_line(&mut note.body, line);
                 changed = true;
             }
         }
@@ -841,7 +1068,7 @@ impl App {
         if self.deleted.as_ref().is_some_and(|d| d.1.elapsed() >= UNDO_DELAY) {
             self.deleted = None;
         }
-        if self.error.is_none() && self.deleted.is_none() {
+        if self.message.is_none() && self.deleted.is_none() {
             return;
         }
         let button = |text: &str| {
@@ -856,11 +1083,11 @@ impl App {
                     |ui| {
                         ui.set_max_width(520.0);
                         ui.spacing_mut().interact_size.y = 32.0; // centre le texte face au bouton
-                        if let Some(error) = self.error.clone() {
+                        if let Some(error) = self.message.clone() {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(error).color(theme::PAPER));
                                 if ui.add(button("OK")).clicked() {
-                                    self.error = None;
+                                    self.message = None;
                                 }
                             });
                         }
@@ -1002,39 +1229,33 @@ impl App {
             if let Some(e) = &self.hotkey_error {
                 ui.colored_label(theme::DANGER, format!("Raccourci {} : {e}", HOTKEYS[self.hotkey].0));
             }
-            let mut choice = self.hotkey;
             ui.spacing_mut().interact_size.y = 34.0; // centre le texte face au menu
-            ui.horizontal(|ui| {
-                let label = ui.label(RichText::new("Ouvrir la barre rapide").color(theme::INK));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    egui::ComboBox::from_id_salt("raccourci")
-                        .width(180.0)
-                        .selected_text(HOTKEYS[choice].0)
-                        .show_ui(ui, |ui| {
-                            for (i, (label, _)) in HOTKEYS.iter().enumerate() {
-                                ui.selectable_value(&mut choice, i, *label);
-                            }
-                        })
-                        .response
-                        .labelled_by(label.id);
-                });
-            });
-            if choice != self.hotkey {
-                match self.platform.set_hotkey(HOTKEYS[choice].1) {
+            if let Some(choice) = key_row(ui, "Ouvrir la barre rapide", &HOTKEYS, self.hotkey) {
+                match self.platform.set_hotkey(Shortcut::Quick, HOTKEYS[choice].1) {
                     Ok(()) => {
                         self.hotkey = choice;
                         self.hotkey_error = None;
                         self.save_setting("hotkey", HOTKEYS[choice].1);
                     }
-                    Err(e) => self.error = Some(format!("{} : {e}", HOTKEYS[choice].0)),
+                    Err(e) => self.message = Some(format!("{} : {e}", HOTKEYS[choice].0)),
                 }
             }
-            if theme::check_row(ui, &mut self.hide_on_blur, "La fermer quand je clique ailleurs").changed() {
+            if let Some(choice) = key_row(ui, "Noter ce que j'ai copié", &CAPTURE_KEYS, self.capture_key) {
+                match self.platform.set_hotkey(Shortcut::Capture, CAPTURE_KEYS[choice].1) {
+                    Ok(()) => {
+                        self.capture_key = choice;
+                        self.save_setting("capture_key", CAPTURE_KEYS[choice].1);
+                    }
+                    Err(e) => self.message = Some(format!("{} : {e}", CAPTURE_KEYS[choice].0)),
+                }
+            }
+            self.backup_row(ui);
+            if theme::check_row(ui, &mut self.hide_on_blur, "Fermer la barre si je clique ailleurs").changed() {
                 self.save_setting("hide_on_blur", if self.hide_on_blur { "1" } else { "0" });
             }
             if theme::check_row(ui, &mut self.autostart, "Lancer KwikNote avec Windows").changed() {
                 if let Err(e) = platform::set_autostart(self.autostart) {
-                    self.error = Some(format!("Démarrage automatique : {e}"));
+                    self.message = Some(format!("Démarrage automatique : {e}"));
                     self.autostart = platform::autostart();
                 }
             }
@@ -1046,10 +1267,13 @@ impl App {
                 if ui.button("Exporter").on_hover_text("Un fichier Markdown par fiche").clicked() {
                     self.commit();
                     let dir = self.store.dir().join(format!("export-{}-{}", crate::store::date(now()), now()));
-                    match export_markdown(self.index.notes(), &dir) {
-                        Ok(_) => self.open_folder(dir),
-                        Err(e) => self.error = Some(format!("Export impossible : {e}")),
+                    match exchange::export(&self.store, self.index.notes(), &dir) {
+                        Ok(()) => self.open_folder(dir),
+                        Err(e) => self.message = Some(format!("Export impossible : {e}")),
                     }
+                }
+                if ui.button("Importer").on_hover_text("Une sauvegarde, ou des fichiers Markdown").clicked() {
+                    self.pick = Some(Pick::FilesToImport);
                 }
                 if ui.button("Quitter").clicked() {
                     self.quit(ctx);
@@ -1061,15 +1285,40 @@ impl App {
         }
     }
 
-    fn open_folder(&mut self, dir: std::path::PathBuf) {
+    /// Dossier où garder une copie des fiches, hors de cet ordinateur si possible.
+    fn backup_row(&mut self, ui: &mut egui::Ui) {
+        let mut removed = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sauvegarder aussi dans").color(theme::INK));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let Some(dir) = &self.backup_dir else {
+                    if ui.button("Choisir un dossier").on_hover_text("OneDrive ou clé USB, par exemple").clicked() {
+                        self.pick = Some(Pick::BackupFolder);
+                    }
+                    return;
+                };
+                removed = theme::icon_button(ui, icon::DELETE, "Ne plus y sauvegarder", theme::TEXT, false).clicked();
+                let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+                let button = egui::Button::new(name).truncate();
+                if ui.add(button).on_hover_text(dir.display().to_string()).clicked() {
+                    self.pick = Some(Pick::BackupFolder);
+                }
+            });
+        });
+        if removed {
+            self.set_backup_dir(None);
+        }
+    }
+
+    fn open_folder(&mut self, dir: PathBuf) {
         if let Err(e) = platform::open_folder(&dir) {
-            self.error = Some(format!("{} : {e}", dir.display()));
+            self.message = Some(format!("{} : {e}", dir.display()));
         }
     }
 
     fn save_setting(&mut self, key: &str, value: &str) {
         if let Err(e) = self.store.set_setting(key, value) {
-            self.error = Some(format!("Réglage non enregistré : {e}"));
+            self.message = Some(format!("Réglage non enregistré : {e}"));
         }
     }
 }
@@ -1077,6 +1326,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.handle_signals(ctx, frame.winit_window().map(|w| &**w));
+        self.receive_news(ctx);
         if let Some(at) = self.edited {
             match AUTOSAVE.checked_sub(at.elapsed()) {
                 Some(left) if !left.is_zero() => ctx.request_repaint_after(left),
@@ -1109,6 +1359,14 @@ impl eframe::App for App {
             self.show(&ctx, window.as_deref(), Mode::Full);
         }
         self.shortcuts(&ctx, window.as_deref());
+        self.pasted_and_dropped(&ctx);
+        if let (Some(what), Some(w)) = (self.pick.take(), window.as_deref()) {
+            let (news, ctx) = (self.news.0.clone(), ctx.clone());
+            platform::pick(w, what, move |paths| {
+                let _ = news.send(News::Picked(what, paths));
+                ctx.request_repaint();
+            });
+        }
         if self.resized_in != Some(ctx.cumulative_frame_nr()) {
             self.drawn = self.mode;
             if let (Mode::Full, true, Some(w)) = (self.mode, self.visible, window.as_deref()) {
@@ -1119,6 +1377,7 @@ impl eframe::App for App {
             Mode::Quick => self.quick_ui(ui),
             Mode::Full => self.full_ui(ui),
         }
+        self.images.zoom(&ctx, &self.store);
         self.messages(&ctx);
     }
 
@@ -1129,6 +1388,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.commit();
+        if let Some(dir) = self.backup_dir.as_ref().filter(|_| self.backed_up != Some(self.store.changes())) {
+            let _ = exchange::back_up_to(self.store.path(), dir); // le dossier peut être débranché
+        }
     }
 }
 
@@ -1178,6 +1440,27 @@ fn place(ctx: &egui::Context, w: &Window, mode: Mode, full: Option<(PhysicalPosi
     resize(width, height);
 }
 
+/// Ligne de réglage d'un raccourci ; renvoie le nouveau choix.
+fn key_row(ui: &mut egui::Ui, label: &str, keys: &[(&str, &str)], current: usize) -> Option<usize> {
+    let mut choice = current;
+    ui.horizontal(|ui| {
+        let text = ui.label(RichText::new(label).color(theme::INK));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            egui::ComboBox::from_id_salt(label)
+                .width(180.0)
+                .selected_text(keys[choice].0)
+                .show_ui(ui, |ui| {
+                    for (i, (name, _)) in keys.iter().enumerate() {
+                        ui.selectable_value(&mut choice, i, *name);
+                    }
+                })
+                .response
+                .labelled_by(text.id);
+        });
+    });
+    (choice != current).then_some(choice)
+}
+
 fn search_id() -> egui::Id {
     egui::Id::unique("champ-recherche")
 }
@@ -1185,10 +1468,67 @@ fn search_id() -> egui::Id {
 fn display_title(note: &Note) -> &str {
     [note.title.as_str()]
         .into_iter()
-        .chain(note.body.lines())
+        .chain(note.body.lines().filter(|l| markdown::image_ids(l).next().is_none()))
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("Sans titre")
+}
+
+fn has_extension(path: &Path, known: &[&str]) -> bool {
+    path.extension().is_some_and(|e| known.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+/// Place le curseur du texte, compté en caractères.
+fn set_cursor(ctx: &egui::Context, editor: u64, at: usize) {
+    let id = body_id(editor);
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+    state.store(ctx, id);
+    ctx.request_repaint();
+}
+
+/// Retire une ligne entière, retour à la ligne compris.
+fn remove_line(text: &mut String, line: Range<usize>) {
+    let rest = &text[line.end..];
+    let end = line.end + rest.find('\n').map_or(rest.len(), |i| i + 1);
+    text.replace_range(line.start..end, "");
+}
+
+/// Lignes d'image, en caractères.
+fn image_spans(text: &str) -> Vec<Range<usize>> {
+    let count = |byte: usize| text[..byte].chars().count();
+    markdown::parse(text).images.into_iter().map(|(r, _)| count(r.start)..count(r.end)).collect()
+}
+
+/// Le curseur se pose avant ou après une image, jamais dans ses symboles masqués.
+fn outside_image(text: &str, at: usize, from: usize) -> usize {
+    match image_spans(text).into_iter().find(|s| s.start < at && at < s.end) {
+        Some(s) if from >= s.end => s.start,
+        Some(s) => s.end,
+        None => at,
+    }
+}
+
+/// Retour arrière juste après une image, ou Suppr juste avant, l'enlève d'un coup.
+fn focused_image_edit(ui: &egui::Ui, id: egui::Id, editor: u64, body: &mut String) -> bool {
+    let ctx = ui.ctx();
+    if !ctx.memory(|m| m.has_focus(id)) || !body.contains("![](img:") {
+        return false;
+    }
+    let range = egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range());
+    let Some(range) = range.filter(|r| r.is_empty()) else { return false };
+    let at: usize = range.primary.index.into();
+    let spans = image_spans(body);
+    let near = |key, edge: fn(&Range<usize>) -> usize| {
+        let index = spans.iter().position(|s| edge(s) == at)?;
+        let pressed = [Modifiers::NONE, Modifiers::COMMAND].into_iter().any(|m| ctx.input_mut(|i| i.consume_key(m, key)));
+        pressed.then_some(index)
+    };
+    let Some(index) = near(Key::Backspace, |s| s.end).or_else(|| near(Key::Delete, |s| s.start)) else { return false };
+    let line = markdown::parse(body).images[index].0.clone();
+    remove_line(body, line);
+    set_cursor(ctx, editor, spans[index].start);
+    true
 }
 
 /// Débuts d'aujourd'hui et d'hier, en heure locale.
@@ -1253,6 +1593,7 @@ fn resize_edges(ctx: &egui::Context, all: Rect) {
 
 /// Une ligne de texte autour du premier terme trouvé.
 fn snippet(body: &str, terms: &[String]) -> String {
+    let body = &*markdown::without_images(body);
     let start = highlights(body, terms).first().map_or(0, |r| r.start);
     let from = body[..start].char_indices().rev().nth(24).map_or(0, |(i, _)| i);
     // Commencer sur un mot entier.
@@ -1337,7 +1678,11 @@ fn paint_row(ui: &egui::Ui, rect: Rect, note: &Note, terms: &[String], fade: imp
     let line = |y: f32| pos2(rect.min.x, rect.min.y + y);
     paint_line(ui, line(18.0), rect.width(), display_title(note), terms, theme::bold(14.0), theme::INK, fade(18.0));
     let text = snippet(&note.body, terms);
-    let text = if text.is_empty() { "Fiche vide" } else { &text };
+    let text = match text.as_str() {
+        "" if markdown::image_ids(&note.body).next().is_some() => "Image",
+        "" => "Fiche vide",
+        text => text,
+    };
     paint_line(ui, line(37.0), rect.width(), text, terms, theme::body(13.0), theme::TEXT, fade(37.0));
 }
 

@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod exchange;
 mod glass;
+mod images;
 mod markdown;
 mod platform;
 mod search;
